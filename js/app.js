@@ -347,33 +347,48 @@
                 const d = req.result;
                 if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv');
               };
-              req.onsuccess = () => { this._db = req.result; resolve(this._db); };
+              req.onsuccess = () => {
+                const db = req.result;
+                // [FASE 3 · M2] el sistema (iOS/Safari, otra pestaña con upgrade) puede cerrar la conexión: se descarta y se reabre
+                db.onversionchange = () => { try { db.close(); } catch(_) {} if (this._db === db) this._db = null; };
+                db.onclose = () => { if (this._db === db) this._db = null; };
+                this._db = db; resolve(db);
+              };
               req.onerror = () => reject(req.error);
             });
           },
+          // [FASE 3 · M2] transacción con onabort y un reintento si la conexión cacheada murió (InvalidStateError)
+          async _tx(modo, fn) {
+            let ultimo = null;
+            for (let i = 0; i < 2; i++) {
+              const d = await this._open();
+              try {
+                return await new Promise((ok, ko) => {
+                  let res;
+                  const tx = d.transaction('kv', modo);
+                  tx.oncomplete = () => ok(res);
+                  tx.onerror = () => ko(tx.error);
+                  tx.onabort = () => ko(tx.error || new Error('idb-abort'));
+                  fn(tx.objectStore('kv'), (v) => { res = v; });
+                });
+              } catch (e) {
+                ultimo = e;
+                if (e && e.name === 'InvalidStateError') { try { if (this._db) this._db.close(); } catch(_) {} this._db = null; continue; }
+                throw e;
+              }
+            }
+            throw ultimo || new Error('idb-fallo');
+          },
           async get(key) {
-            const d = await this._open();
-            return new Promise((resolve, reject) => {
-              const tx = d.transaction('kv', 'readonly');
-              const r = tx.objectStore('kv').get(key);
-              r.onsuccess = () => resolve(r.result);
-              r.onerror = () => reject(r.error);
-            });
+            return this._tx('readonly', (st, set) => { const r = st.get(key); r.onsuccess = () => set(r.result); });
           },
           async set(key, value) {
-            const d = await this._open();
             // [v2.5.36] Vue reactive Proxies tienen Symbols que IndexedDB no
             // puede clonar → DataCloneError. Deep clone via JSON antes del put.
-            // Esto evitaba que el catálogo se persistiera y forzaba fallback a
-            // localStorage (con quota issues) → demora al iniciar turno.
             let clean = value;
             try { clean = JSON.parse(JSON.stringify(value)); } catch(_) {}
-            return new Promise((resolve, reject) => {
-              const tx = d.transaction('kv', 'readwrite');
-              tx.objectStore('kv').put(clean, key);
-              tx.oncomplete = () => resolve(true);
-              tx.onerror = () => reject(tx.error);
-            });
+            await this._tx('readwrite', (st) => { st.put(clean, key); });
+            return true;
           },
           async del(key) {
             try {

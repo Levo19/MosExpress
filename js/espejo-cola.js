@@ -52,7 +52,10 @@
     return 'ls';
   }
 
-  // opts: { claves:[...], idb:{get(k),put(k,v)}, ls?, ahora?, log?, escribir?(k,raw)→bool, quitar?(k), alRestaurar?(lista), timeoutMs? }
+  // opts: { claves:[...], idb:{get(k),put(k,v)}, ls?, ahora?, log?, escribir?(k,raw)→bool, quitar?(k), alRestaurar?(lista), timeoutMs?,
+//         confirmar?:[claves que NO se restauran a ciegas cuando localStorage está vacío: se devuelven en `ofrecidas`],
+//         fusionar?(k, curActual, valorEspejo)→string|null (si una escritura viva ganó la carrera con la restauración),
+//         putTimeoutMs?, reintentoBaseMs?, reintentoMax? }
   function crear(opts) {
     opts = opts || {};
     var claves = new Set(opts.claves || []);
@@ -60,6 +63,10 @@
     var ahora = opts.ahora || function () { return Date.now(); };
     var log = opts.log || function () {};
     var timeoutMs = opts.timeoutMs || 3000;
+    var putTimeoutMs = opts.putTimeoutMs || 8000;      // un put colgado nunca congela la cadena del espejo
+    var reintentoBase = opts.reintentoBaseMs || 2000;  // backoff: base·2^(n-1), tope 60 s
+    var reintentoMax = opts.reintentoMax || 10;
+    var confirmar = new Set(opts.confirmar || []);
     function LS() { try { return opts.ls || root.localStorage || null; } catch (_) { return null; } }
 
     var ver = new Map();        // clave → contador local
@@ -68,6 +75,8 @@
     var cadena = Promise.resolve();
     var enMemoria = new Map();  // clave → valor restaurado cuando ni así entró en localStorage (cuota)
     var inicio = false;
+    var intentos = new Map();   // clave → fallos seguidos de put
+    var timerReint = null;
 
     function leerMeta() {
       try { var ls = LS(); var r = ls && ls.getItem(META); var m = r ? JSON.parse(r) : null; return (m && typeof m === 'object') ? m : {}; }
@@ -76,12 +85,33 @@
     function escribirMeta(m) { try { var ls = LS(); if (ls) ls.setItem(META, JSON.stringify(m)); } catch (_) {} }
     function nuevoTs(k) { var t = Math.max(ahora(), (lastTs.get(k) || 0) + 1); lastTs.set(k, t); return t; }
 
+    function putConTope(k, rec) {
+      return new Promise(function (res, rej) {
+        var t = setTimeout(function () { rej(new Error('put-timeout')); }, putTimeoutMs);
+        var p; try { p = Promise.resolve(idb.put(PFX + k, rec)); } catch (e) { clearTimeout(t); rej(e); return; }
+        p.then(function (v) { clearTimeout(t); res(v); }, function (e) { clearTimeout(t); rej(e); });
+      });
+    }
+    function programarReintento() {
+      if (timerReint) return;
+      var mx = 1; intentos.forEach(function (n) { if (n > mx) mx = n; });
+      var demora = Math.min(60000, reintentoBase * Math.pow(2, mx - 1));
+      timerReint = setTimeout(function () { timerReint = null; Promise.resolve().then(volcar); }, demora);
+      if (timerReint && typeof timerReint.unref === 'function') timerReint.unref();
+    }
     function volcar() {
       cadena = cadena.then(function () {
         if (!pend.size) return;
         var items = Array.from(pend.entries()); pend.clear();
         return items.reduce(function (p, kv) {
-          return p.then(function () { return idb.put(PFX + kv[0], kv[1]); }).catch(function (e) { log('[espejo] put falló ' + kv[0], e && (e.name || e.message)); });
+          return p.then(function () { return putConTope(kv[0], kv[1]); }).then(function () { intentos.delete(kv[0]); }).catch(function (e) {
+            log('[espejo] put falló ' + kv[0], e && (e.name || e.message));
+            // Reencolar con backoff SOLO si no hay un valor más nuevo pendiente para esa clave
+            if (pend.has(kv[0])) return;
+            var n = (intentos.get(kv[0]) || 0) + 1; intentos.set(kv[0], n);
+            if (n > reintentoMax) { intentos.delete(kv[0]); log('[espejo] se abandona el espejo de ' + kv[0] + ' tras ' + reintentoMax + ' intentos'); return; }
+            pend.set(kv[0], kv[1]); programarReintento();
+          });
         }, Promise.resolve());
       }).catch(function () {});
       return cadena;
@@ -113,11 +143,12 @@
     // Arranque: compara espejo vs localStorage por clave y restaura donde corresponde. Nunca rechaza.
     // Resuelve { restauradas:[{clave,items,bytes,fallo}], sembradas:n, estado:'ok'|'timeout'|'error'|'sin-idb' }.
     function hidratar() {
-      var salida = { restauradas: [], sembradas: 0, estado: 'ok' };
+      var salida = { restauradas: [], ofrecidas: [], sembradas: 0, estado: 'ok' };
       if (!idb || !LS()) { salida.estado = 'sin-idb'; return Promise.resolve(salida); }
       var cancelado = false;
       var trabajo = (async function () {
         var meta0 = leerMeta();
+        var cur0 = {}; (function () { var l0 = LS(); Array.from(claves).forEach(function (k) { try { cur0[k] = l0.getItem(k); } catch (_) { cur0[k] = null; } }); })();
         var lista = Array.from(claves);
         var v0 = {}; lista.forEach(function (k) { v0[k] = ver.get(k) || 0; });
         var espejos = {};
@@ -126,11 +157,29 @@
         var restauradas = [];
         for (var j = 0; j < lista.length; j++) {
           var k = lista[j];
-          if ((ver.get(k) || 0) !== v0[k]) continue;                 // alguien escribió mientras tanto: esa escritura ya se espejó, gana
           var cur = null; try { cur = ls.getItem(k); } catch (_) {}
           var esp = espejos[k] || null;
+          if ((ver.get(k) || 0) !== v0[k]) {                          // alguien escribió mientras tanto: esa escritura ya se espejó y gana…
+            // …pero si localStorage estaba perdido (se habría restaurado) y la app ya escribió algo, se FUSIONA sin perder lo restaurable
+            try {
+              if (opts.fusionar && esp && esp.valor !== null && decidir(cur0[k], esp, (meta0 && meta0[k]) || null) === 'espejo') {
+                var fus = opts.fusionar(k, cur, esp.valor);
+                if (typeof fus === 'string' && fus !== cur) {
+                  var okF = opts.escribir ? opts.escribir(k, fus) !== false : (ls.setItem(k, fus), true);
+                  restauradas.push({ clave: k, items: -1, bytes: fus.length, fallo: !okF, quitada: false, desde: 'fusion' });
+                }
+              }
+            } catch (_) {}
+            continue;
+          }
           var meta = (meta0 && meta0[k]) || null;
           var d = decidir(cur, esp, meta);
+          if (d === 'espejo' && cur === null && confirmar.has(k) && esp.valor !== null && !/^\s*(\[\s*\]|null|\{\s*\})?\s*$/.test(esp.valor)) {
+            // Estado de trabajo en curso (pickup/carrito/lista): una pestaña vieja pudo vaciarlo a propósito. NO se restaura a ciegas: se ofrece.
+            var itO = -1; try { var pO = JSON.parse(esp.valor); if (Array.isArray(pO)) itO = pO.length; } catch (_) {}
+            salida.ofrecidas.push({ clave: k, valor: esp.valor, items: itO, ts: Number(esp.ts) || 0 });
+            continue;
+          }
           if (d === 'espejo') {
             var valor = esp.valor;
             var ok = true;
