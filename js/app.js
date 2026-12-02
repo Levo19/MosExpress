@@ -1620,10 +1620,10 @@
         // Reemplaza el array entero para que stockMapZ (computed) se recalcule: los arrays del
         // payload son markRaw, así que mutarlos en sitio no dispararía reactividad.
         let _szPatchTimer = null;
-        // [perf tanda B] APAGADO por defecto. Con true pide me.zona_stock({zona}) (solo mi zona) en cada bump de
-        // 'stock_zonas'. Requiere la RPC de docs/propuesta_1059_zona_stock.sql; si el servidor no la soporta
-        // (la respuesta no trae el eco 'zona') se usa la respuesta completa como siempre.
-        const ME_ZONA_STOCK_POR_ZONA = false;
+        // [perf tanda B · SQL 1059] ENCENDIDO. Pide me.zona_stock({zona}) (solo mi zona) en cada bump de
+        // 'stock_zonas'. La respuesta solo se trata como PARCIAL si trae el eco 'zona' (SQL 1059 aplicado) y ese eco es
+        // la zona que se pidió; sin eco (servidor sin 1059 o tras su rollback) es la tabla completa, como siempre.
+        const ME_ZONA_STOCK_POR_ZONA = true;
         const _zsN = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
         const _patchStockZonasRapido = async () => {
             try {
@@ -1632,24 +1632,43 @@
                 if (procesando.value || procesandoGuia.value) return;
                 const tk = await _mintTokenSB({ poll: true });
                 if (!tk) return;
+                // Zona pedida (normalizada igual que el servidor). Se fija ANTES de la red: si la zona del equipo cambia
+                // mientras la respuesta viaja, se compara contra lo que se PIDIÓ, no contra la config nueva.
+                // Sin BASE donde mezclar (stockZonas vacío y STOCK_ZONAS del catálogo ausente o vacío) un parcial dejaría el
+                // cache solo con mi zona => se pide la tabla completa (p:{}), como siempre.
+                const _hayBase = () => !!((stockZonas.value && stockZonas.value.length) || (db.value && Array.isArray(db.value.STOCK_ZONAS) && db.value.STOCK_ZONAS.length));
+                const _zsPedida = (ME_ZONA_STOCK_POR_ZONA && _hayBase()) ? _zsN(config.value.zona) : '';
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/zona_stock`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ p: (ME_ZONA_STOCK_POR_ZONA && config.value.zona) ? { zona: config.value.zona } : {} })
+                    body: JSON.stringify({ p: _zsPedida ? { zona: config.value.zona } : {} })
                 }, 8000);
                 const d = await r.json().catch(() => null);
                 if (!r.ok || !d || d.ok !== true || !Array.isArray(d.stock)) return;
                 let _stk = d.stock;
-                // Servidor con soporte por zona (eco 'zona'): llegó SOLO mi zona → se reemplazan únicamente las
-                // filas de esa zona y se conservan las de las demás. Sin eco = tabla completa (como siempre).
-                if (ME_ZONA_STOCK_POR_ZONA && d.zona && d.zona === _zsN(config.value.zona)) {
-                    const _otras = (stockZonas.value || []).filter(x => _zsN(x.Zona_ID) !== d.zona);
-                    _stk = _otras.concat(d.stock);
+                let _stkCat = d.stock;
+                const _eco = (typeof d.zona === 'string') ? d.zona : '';
+                if (_eco) {
+                    // Respuesta PARCIAL (SQL 1059): llegó SOLO la zona del eco. Nunca se usa como tabla completa.
+                    // Eco distinto a lo pedido (no debería pasar) => se descarta; el próximo bump/poller la trae bien.
+                    if (!_zsPedida || _eco !== _zsPedida) return;
+                    if (!_hayBase()) return;   // la base desapareció en vuelo: no se mezcla ni se persiste un parcial
+                    // Zona propia sin NINGUNA fila con stock: puede ser real, o una config de zona que no casa con
+                    // me.stock_zonas (p. ej. 'zona1' vs 'ZONA-01'). Se respeta (sin stock) y queda el rastro en consola.
+                    if (!d.stock.length) console.warn('[stock zona express] zona_stock devolvió 0 filas para la zona propia', _eco, '(config:', config.value.zona, ')');
+                    // Se reemplazan SOLO las filas de esa zona (las que llegaron a 0 desaparecen) y se conservan las de
+                    // las demás, en cada fuente por separado: stockZonas (guías/auditoría) y STOCK_ZONAS del catálogo
+                    // (stockMapZ del POS). Si stockZonas aún no se cargó (POS puro), parte de STOCK_ZONAS del catálogo
+                    // para no dejar en el cache local solo mi zona.
+                    const _mezclar = (base) => (Array.isArray(base) ? base : []).filter(x => _zsN(x && x.Zona_ID) !== _eco).concat(d.stock);
+                    const _cat = (db.value && Array.isArray(db.value.STOCK_ZONAS)) ? db.value.STOCK_ZONAS : null;
+                    _stk = _mezclar((stockZonas.value && stockZonas.value.length) ? stockZonas.value : (_cat || []));
+                    _stkCat = _cat ? _mezclar(_cat) : _stk;
                 }
                 stockZonas.value = _stk;
                 try { lsSet('mosexpress_stock_zonas', JSON.stringify(_stk)); } catch(_) {}
                 if (db.value && Array.isArray(db.value.STOCK_ZONAS)) {
-                    db.value.STOCK_ZONAS = markRaw(_stk);
+                    db.value.STOCK_ZONAS = markRaw(_stkCat);
                 }
                 console.log('[stock zona express] ' + _stk.length + ' filas parchadas (venta en curso intacta)');
             } catch(_) {}
