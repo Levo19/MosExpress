@@ -47,15 +47,21 @@
           const _PROT_PFX = ['mosexpress_audit_registros_', 'mosexpress_guias_', 'mosexpress_guia_draft_', 'mos_membrete_cola_', 'mos_jefa_aplicada_'];
           const _esProtegida = (k) => _PROTEGIDAS.has(k) || _PROT_PFX.some(p => String(k).lastIndexOf(p, 0) === 0);
           // Claves críticas cuyo fallo de escritura = riesgo de perder dinero → banner rojo
-          const _esCritica = (k) => k === 'pending_sales' || k === 'mosexpress_mut_dinero_pend' || k === 'mosexpress_pendingSales';
+          const _CRITICAS = ['pending_sales', 'mosexpress_pendingSales', 'mosexpress_mut_dinero_pend', 'mosexpress_ventas_fantasma',
+            'mosexpress_caja_activa', 'mosexpress_caja_payload', 'mosexpress_config', 'mosexpress_session_date',
+            'mosexpress_session_dia', 'mosexpress_session_start', 'mosexpress_cobrados_sesion', 'mosexpress_extras_sesion'];
+          const _esCritica = (k) => _CRITICAS.indexOf(k) > -1;
           // REGENERABLES de OTRAS apps (se vuelven a bajar del servidor). Único borrado ajeno permitido.
           // JAMÁS: wh_queue, wh_despacho_*, wh_lista_sombra, wh_sesion, wh_personal, wh_device_*,
           // MOS_SESSION, mos_prov_carritos, mos_p2_draft_* ni claves desconocidas.
           const _REGEN_EXACT = ['MOS_CAT_CACHE', 'mos_prov_prods_cache', 'mos_ops_det_cache_v1', 'mos_pn_cache', 'mos_promo_cache',
             'mos_rotacion_cache_v1', 'mos_rotz_cache_v1', 'wh_productos', 'wh_stock', 'wh_equivalencias', 'wh_proveedores',
             'wh_zonas', 'wh_impresoras', 'wh_pn', 'wh_config', 'wh_ajustes', 'wh_auditorias_c', 'wh_ubicaciones', 'wh_guias',
-            'wh_master_sig', 'wh_cat_version', 'wh_cat_sync_ts'];
-          const _REGEN_PFX = ['mos_alm_', 'mos_fin_', 'mos_liq_', 'mos_liq2_', 'mos_cfg_'];
+            'wh_master_sig', 'wh_cat_version', 'wh_cat_sync_ts',
+            'mos_liq_pendientes', 'mos_liq2_pendientes', 'mos_liq2_pagadas'];
+          // Prefijos = caches con prefijo propio en MOS (ALM_CACHE_PFX / CFG_CACHE_PFX / mos_fin_{pl,rango,resum}_).
+          // mos_liq_* NO: mos_liq_seleccion / mos_liq_filtro_personas son trabajo del usuario → solo claves exactas.
+          const _REGEN_PFX = ['mos_alm_', 'mos_cfg_', 'mos_fin_pl_', 'mos_fin_rango_', 'mos_fin_resum_'];
           const _borrarRegenerablesAjenos = () => {
             let n = 0;
             try {
@@ -63,6 +69,21 @@
               for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k) ks.push(k); }
               ks.forEach(k => {
                 if (_REGEN_EXACT.indexOf(k) > -1 || _REGEN_PFX.some(p => k.lastIndexOf(p, 0) === 0)) {
+                  try { localStorage.removeItem(k); n++; } catch(_) {}
+                }
+              });
+            } catch(_) {}
+            return n;
+          };
+          // [FASE0 storage] Claves PROPIAS de ME no protegidas (mismo criterio del purgante): mosexpress_*, me_*
+          const _borrarPropiasNoProtegidas = (excepto) => {
+            let n = 0;
+            try {
+              const ks = [];
+              for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k) ks.push(k); }
+              ks.forEach(k => {
+                if (k === excepto) return;
+                if ((k.lastIndexOf('mosexpress_', 0) === 0 || k.lastIndexOf('me_', 0) === 0) && !_esProtegida(k)) {
                   try { localStorage.removeItem(k); n++; } catch(_) {}
                 }
               });
@@ -232,10 +253,18 @@
                 if (_esCritica(key)) { try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(false, key); } catch(_) {} }
                 return true;
               } catch(e3) {
+                // Paso 2: propias de ME no protegidas, y reintentar
+                const _n2 = _borrarPropiasNoProtegidas(key);
+                console.warn('[lsSet] Propias ME no protegidas borradas: ' + _n2 + ' · key: ' + key);
+                try {
+                  localStorage.setItem(key, value);
+                  if (_esCritica(key)) { try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(false, key); } catch(_) {} }
+                  return true;
+                } catch(e4) { e3 = e4; }
                 _reportarQuotaAMos();
                 _toastSiPendientes();
                 console.error('[lsSet] FATAL quota — no se pudo persistir:', key, e3);
-                if (_esCritica(key) || _esProtegida(key)) {
+                if (_esCritica(key)) {
                   try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(true, key); } catch(_) {}
                 }
                 return false;
@@ -246,20 +275,27 @@
 
         // [FASE0 storage] Banner ROJO persistente (DOM puro, no toast) cuando falla escribir
         // pending_sales / cola de cobros / claves protegidas. Se oculta solo si luego esa escritura funciona.
+        // Lleva un Set de claves críticas fallidas: cada una sale al guardarse bien; con el Set vacío se oculta.
+        // pointer-events:none → no bloquea la barra superior ni los botones de cierre de los modales de cobro.
         window._meAlmacenamientoBanner = (mostrar, key) => {
           try {
+            const fallidas = window._meStorageFallidas || (window._meStorageFallidas = new Set());
             let el = document.getElementById('_meStorageBanner');
-            if (!mostrar) { if (el && (!key || el.getAttribute('data-k') === key)) el.remove(); return; }
+            if (!mostrar) {
+              if (key) fallidas.delete(key); else fallidas.clear();
+              if (!fallidas.size && el) el.remove();
+              return;
+            }
+            fallidas.add(key || '?');
             if (!el) {
               el = document.createElement('div');
               el.id = '_meStorageBanner';
               el.setAttribute('role', 'alert');
-              el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483646;background:#dc2626;color:#fff;font:800 14px system-ui,sans-serif;padding:12px 16px;text-align:center;box-shadow:0 2px 12px rgba(0,0,0,.4)';
+              el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483646;pointer-events:none;background:#dc2626;color:#fff;font:800 14px system-ui,sans-serif;padding:6px 16px;text-align:center;box-shadow:0 2px 12px rgba(0,0,0,.4)';
               el.textContent = '⚠ No se pudo guardar: no cierres la app, avisa al administrador';
               (document.body || document.documentElement).appendChild(el);
+              try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch(_) {}
             }
-            el.setAttribute('data-k', key || '');
-            try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch(_) {}
           } catch(_) {}
         };
 
@@ -13900,8 +13936,15 @@
             // [FASE0 storage] NUNCA descartar mutaciones de dinero: sin recorte. Sobre 50 = aviso visible + reporte.
             try {
               if (q.length > 50) {
-                try { if (typeof agregarToast === 'function') agregarToast('⚠ Cola de cobros larga', q.length + ' cobros pendientes de enviar · conéctate para sincronizar', 'warning'); } catch(_) {}
-                try { if (window.DeviceAuth && typeof DeviceAuth.rpc === 'function') DeviceAuth.rpc('reportar_quota_dispositivo', { deviceId: localStorage.getItem('mosexpress_deviceId') || 'unknown', vendedor: '', pendingSales: q.length, totalKeys: localStorage.length }).catch(() => {}); } catch(_) {}
+                // aviso + reporte como máximo 1 vez por día (dedupe)
+                try {
+                  const _hoy = new Date().toDateString();
+                  if (localStorage.getItem('mosexpress_mutq_aviso') !== _hoy) {
+                    try { localStorage.setItem('mosexpress_mutq_aviso', _hoy); } catch(_) {}
+                    try { if (typeof agregarToast === 'function') agregarToast('⚠ Cola de cobros larga', q.length + ' cobros pendientes de enviar · conéctate para sincronizar', 'warning'); } catch(_) {}
+                    try { if (window.DeviceAuth && typeof DeviceAuth.rpc === 'function') DeviceAuth.rpc('reportar_quota_dispositivo', { deviceId: localStorage.getItem('mosexpress_deviceId') || 'unknown', vendedor: '', pendingSales: 0, totalKeys: localStorage.length, colaCobros: q.length }).catch(() => {}); } catch(_) {}
+                  }
+                } catch(_) {}
               }
               lsSet(_MUT_KEY, JSON.stringify(q));
             } catch(_){}
