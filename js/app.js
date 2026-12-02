@@ -4297,7 +4297,9 @@
                 // re-descarga COMPLETA del catálogo → el stock de zona podía estar horas viejo.
                 // Ahora se parcha SOLO el stock, sin tocar precios ni el carrito.
                 channel.on('postgres_changes',
-                    { event: 'UPDATE', schema: 'me', table: 'ops_meta' },
+                    // [perf tanda B] filtro server-side: solo los dominios que ME consume (antes TODO ops_meta de todos los
+                    // dominios llegaba a cada equipo). El handler de abajo sigue validando el dominio por si acaso.
+                    { event: 'UPDATE', schema: 'me', table: 'ops_meta', filter: 'dominio=in.(yapes,stock_zonas)' },
                     (payload) => {
                         try {
                             const rec = (payload && (payload.new || (payload.data && payload.data.record))) || {};
