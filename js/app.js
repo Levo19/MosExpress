@@ -1497,7 +1497,7 @@
                 // Si hay una venta cerrándose o una guía procesándose, no se toca el estado a
                 // media escritura: el siguiente bump (o el poller) lo vuelve a intentar.
                 if (procesando.value || procesandoGuia.value) return;
-                const tk = await _mintTokenSB();
+                const tk = await _mintTokenSB({ poll: true });
                 if (!tk) return;
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/zona_stock`, {
                     method: 'POST',
@@ -6872,7 +6872,7 @@
         async function mcCargarRio() {
             if (!modoCajero.value) return;
             try {
-                const tk = await _mintTokenSB(); if (!tk) return;
+                const tk = await _mintTokenSB({ poll: true }); if (!tk) return;
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/yapes_rio`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk,
@@ -7128,7 +7128,7 @@
                 if (offlineMode.value || API_URL === 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') return;
                 // [cero-GAS] cajeros activos por zona directo a Supabase. Mismo shape {status,porZona}.
                 // Ante error/sin token → no tocar wizCajerosActivosPorZona.
-                const tk = await _mintTokenSB();
+                const tk = await _mintTokenSB({ poll: true });
                 if (!tk) return;
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/cajeros_activos_todos`, {
                     method: 'POST',
@@ -7149,7 +7149,7 @@
         const _wizCargarPresencia = async () => {
             if (offlineMode.value || API_URL === 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') return;
             try {
-                const token = await _mintTokenSB();
+                const token = await _mintTokenSB({ poll: true });
                 const res = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/presencia_por_zona`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + token, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
@@ -7319,7 +7319,7 @@
             try {
                 const idc = idCajaActual.value;
                 if (!idc || String(idc).startsWith('CAJA-LOCAL-') || offlineMode.value) return;
-                const tk = await _mintTokenSB(); if (!tk) return;
+                const tk = await _mintTokenSB({ poll: true }); if (!tk) return;
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/movimientos_extra_caja`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
@@ -7405,7 +7405,7 @@
         // colgado para siempre y con él la pantalla del 2º equipo en "cargando eterno".
         const _extRpc = async (fn, body) => {
             try {
-                const token = await _mintTokenSB();
+                const token = await _mintTokenSB({ poll: true });
                 if (!token) return null;   // sin token → NO GAS, degradar en silencio
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
                     method: 'POST',
@@ -10146,7 +10146,7 @@
         const _meEstadoBloqueoDirecto = async (p) => {
             try { if (localStorage.getItem('me_bloqueo_navegador') === '0') return null; } catch(_) {}
             try {
-                const tk = await _mintTokenSB();
+                const tk = await _mintTokenSB({ poll: true });
                 const res = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/estado_bloqueo_usuario`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk, 'Content-Profile': 'mos', 'Content-Type': 'application/json' },
@@ -10316,7 +10316,7 @@
             const rpc = _ESPIA_RPC_ME[accion];
             if (rpc && window.ESPIA_DIRECTO !== false) {
                 try {
-                    const tk = await _mintTokenSB();
+                    const tk = await _mintTokenSB({ poll: true });
                     const res = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/${rpc}`, {
                         method: 'POST',
                         headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk, 'Content-Profile': 'mos', 'Content-Type': 'application/json' },
@@ -11458,7 +11458,7 @@
             if (!config.value.completado) return;
             if (!silencioso) msgCargandoInbox.value = true;
             try {
-                const token = await _mintTokenSB();
+                const token = await _mintTokenSB({ poll: true });
                 const res = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/mis_mensajes`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + token, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
@@ -12030,7 +12030,7 @@
             if (_yapeBusy && (Date.now() - _yapeBusyDesde) < 15000) return;
             _yapeBusy = true; _yapeBusyDesde = Date.now();
             try {
-                const _tk = await _mintTokenSB();
+                const _tk = await _mintTokenSB({ poll: true });
                 if (!_tk) return;
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/yape_pendientes_anuncio`, {
                     method: 'POST',
@@ -12776,7 +12776,7 @@
                 // si OFF/err → GAS. Mismo shape { status:'success', cobros:[...] }.
                 let d = null;
                 try {
-                    const _tk = await _mintTokenSB();
+                    const _tk = await _mintTokenSB({ poll: true });
                     if (_tk) {
                         const _rr = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/cobros_pendientes_caja`, {
                             method: 'POST',
@@ -12792,7 +12792,7 @@
                     // Content-Profile 'me'). Devuelve { status:'success', cobros:[...] } (misma forma que el GAS,
                     // enriquecido con items/vendedor del ticket). Timeout 15s; ante error → lista vacía segura.
                     try {
-                        const _tk = await _mintTokenSB();
+                        const _tk = await _mintTokenSB({ poll: true });
                         const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/cobros_asignados_cajero`, {
                             method: 'POST',
                             headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + _tk, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
@@ -13293,7 +13293,7 @@
         // [cero-GAS] Cajero activo por zona directo a Supabase. Devuelve
         // {status:'success',activo,vendedor,idCaja,desde} o null (= no activo).
         const _meCajeroActivoZona = async (zona) => {
-          try { const tk = await _mintTokenSB(); if (!tk) return null;
+          try { const tk = await _mintTokenSB({ poll: true }); if (!tk) return null;
             const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/cajero_activo`, { method:'POST', headers:{'apikey':SUPABASE_ANON_KEY,'Authorization':'Bearer '+tk,'Content-Profile':'me','Content-Type':'application/json'}, body: JSON.stringify({p:{zona:String(zona||'')}}) }, 8000);
             const d = await r.json().catch(()=>null); return (r.ok && d && d.status==='success') ? d : null;
           } catch(e){ return null; }
@@ -13573,19 +13573,23 @@
         // (cada uno con timeout 6s). Ahora: una sola llamada en vuelo compartida, y tras un fallo se rechaza al
         // instante (mismo throw que hoy → los callers no cambian) durante 15s → 30s → 60s (tope). Éxito = reset.
         let _mintFail = { hasta: 0, n: 0, msg: '' }, _mintInflight = null;
-        const _mintTokenSB = async () => {
+        // La ventana negativa SOLO la respetan los pollers (opt.poll). Las rutas de venta, cobro, CPE, dinero y
+        // sincronizarDatos llaman sin opción (= fresco): nunca esperan la ventana; comparten la llamada en vuelo.
+        // opt.fresco === true fuerza ignorar la ventana incluso con poll.
+        const _mintReset = () => { _mintFail = { hasta: 0, n: 0, msg: '' }; };
+        const _mintTokenSB = async (opt) => {
             const now = Math.floor(Date.now()/1000);
             if (_sbTok.token && (_sbTok.exp - now) > 30) return _sbTok.token;
-            if (Date.now() < _mintFail.hasta) throw new Error(_mintFail.msg || 'mint-me: en espera tras fallo');
+            if (opt && opt.poll === true && !opt.fresco && Date.now() < _mintFail.hasta) throw new Error(_mintFail.msg || 'mint-me: en espera tras fallo');
             if (_mintInflight) return _mintInflight;
             _mintInflight = (async () => {
                 try {
                     const t = await _mintTokenSBReal();
-                    _mintFail = { hasta: 0, n: 0, msg: '' };
+                    _mintReset();
                     return t;
                 } catch (e) {
                     const n = Math.min(_mintFail.n + 1, 3);
-                    _mintFail = { hasta: Date.now() + [0, 15000, 30000, 60000][n], n, msg: (e && e.message) || 'mint-me' };
+                    _mintFail = { hasta: Date.now() + [0, 5000, 10000, 20000][n], n, msg: (e && e.message) || 'mint-me' };
                     throw e;
                 } finally { _mintInflight = null; }
             })();
@@ -13671,7 +13675,7 @@
         // Content-Profile: 'mos' directo a PostgREST (sin pasar por GAS).
         // ─────────────────────────────────────────────────────────────────────────────────────────
         const _catalogoVersionRemota = async () => {
-            const token = await _mintTokenSB();
+            const token = await _mintTokenSB({ poll: true });
             const ctrl = new AbortController();
             const tid = setTimeout(() => ctrl.abort(), 8000);
             try {
@@ -13691,7 +13695,7 @@
         // Lee ventas de hoy de la estación DIRECTO de Supabase (PWA→PostgREST). Autoriza el token de dispositivo
         // ME; pasa los prefijos de la estación (el dispositivo rota libre entre zonas, igual que el path GAS).
         const _ventasZonaDirecto = async (prefijos, desde) => {
-            const token = await _mintTokenSB();
+            const token = await _mintTokenSB({ poll: true });
             const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/ventas_hoy_zona_auth`, {
                 method:'POST',
                 headers:{ 'apikey':SUPABASE_ANON_KEY, 'Authorization':'Bearer '+token, 'Content-Profile':'me', 'Content-Type':'application/json' },
