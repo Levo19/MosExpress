@@ -2241,7 +2241,8 @@
         //   2 fallos → OFFLINE confirmado (rojo, ventas a cola).
         //   1 éxito  → ONLINE instant + dispara sync pendientes.
         const PING_INTERVAL_OK       = 30000;
-        const PING_INTERVAL_OFFLINE  = 5000;
+        const PING_INTERVAL_OFFLINE  = 15000;   // [perf tanda B] 5s→15s con la caída ya CONFIRMADA (2+ fallos); ver PING_INTERVAL_CONFIRMAR
+        const PING_INTERVAL_CONFIRMAR = 5000;   // 1er fallo: reintento rápido (1 sola vez) para confirmar OFFLINE sin demorar la cola de ventas
         const PING_TIMEOUT_MS        = 5000;
         let _pingTimer    = null;
         let _pingFailCount = 0;
@@ -2281,7 +2282,7 @@
                         agregarToast('🔴 Sin conexión', 'Ventas en cola, sync auto al volver.', 'warning');
                     }
                 }
-                _pingTimer = setTimeout(_pingHeartbeat, PING_INTERVAL_OFFLINE);
+                _pingTimer = setTimeout(_pingHeartbeat, _pingFailCount < 2 ? PING_INTERVAL_CONFIRMAR : PING_INTERVAL_OFFLINE);
             }
         }
         // Iniciar al cargar (después de que API_URL esté listo)
