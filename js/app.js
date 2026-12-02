@@ -35,8 +35,40 @@
             'mosexpress_session_date', 'mosexpress_session_start',
             'mosexpress_deviceId', 'pending_sales', 'mosexpress_pendingSales',
             'mosexpress_ventas_fantasma', 'mosexpress_carrito',
-            'mosexpress_device_auth_date', 'mosexpress_device_auth_id'
+            'mosexpress_device_auth_date', 'mosexpress_device_auth_id',
+            // [FASE0 storage] alineadas con la BLANCA del purgante (index.html)
+            'mosexpress_mut_dinero_pend', 'mosexpress_cobrados_sesion', 'mosexpress_extras_sesion',
+            'mosexpress_caja_payload', 'mosexpress_session_dia', 'mosexpress_es_extension',
+            'ext_horario_hasta', 'mosexpress_ventas_hoy', '_mos_syncing', 'mosexpress_carrito_locked',
+            'mosexpress_no_recovery', 'mosexpress_boot_es_login', 'seg_fuera_cache_mosExpress',
+            'me_desbloqueo_hasta', 'mosexpress_ultimos_users', 'me_academy_v1',
+            'mosexpress_device_auth_date_lima', 'mosexpress_device_verify_version', 'mos_device_auth_directo'
           ]);
+          const _PROT_PFX = ['mosexpress_audit_registros_', 'mosexpress_guias_', 'mosexpress_guia_draft_', 'mos_membrete_cola_', 'mos_jefa_aplicada_'];
+          const _esProtegida = (k) => _PROTEGIDAS.has(k) || _PROT_PFX.some(p => String(k).lastIndexOf(p, 0) === 0);
+          // Claves críticas cuyo fallo de escritura = riesgo de perder dinero → banner rojo
+          const _esCritica = (k) => k === 'pending_sales' || k === 'mosexpress_mut_dinero_pend' || k === 'mosexpress_pendingSales';
+          // REGENERABLES de OTRAS apps (se vuelven a bajar del servidor). Único borrado ajeno permitido.
+          // JAMÁS: wh_queue, wh_despacho_*, wh_lista_sombra, wh_sesion, wh_personal, wh_device_*,
+          // MOS_SESSION, mos_prov_carritos, mos_p2_draft_* ni claves desconocidas.
+          const _REGEN_EXACT = ['MOS_CAT_CACHE', 'mos_prov_prods_cache', 'mos_ops_det_cache_v1', 'mos_pn_cache', 'mos_promo_cache',
+            'mos_rotacion_cache_v1', 'mos_rotz_cache_v1', 'wh_productos', 'wh_stock', 'wh_equivalencias', 'wh_proveedores',
+            'wh_zonas', 'wh_impresoras', 'wh_pn', 'wh_config', 'wh_ajustes', 'wh_auditorias_c', 'wh_ubicaciones', 'wh_guias',
+            'wh_master_sig', 'wh_cat_version', 'wh_cat_sync_ts'];
+          const _REGEN_PFX = ['mos_alm_', 'mos_fin_', 'mos_liq_', 'mos_liq2_', 'mos_cfg_'];
+          const _borrarRegenerablesAjenos = () => {
+            let n = 0;
+            try {
+              const ks = [];
+              for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k) ks.push(k); }
+              ks.forEach(k => {
+                if (_REGEN_EXACT.indexOf(k) > -1 || _REGEN_PFX.some(p => k.lastIndexOf(p, 0) === 0)) {
+                  try { localStorage.removeItem(k); n++; } catch(_) {}
+                }
+              });
+            } catch(_) {}
+            return n;
+          };
           // GC fase 1: compactar / podar lo seguro
           const _gcSeguro = () => {
             let liberados = 0;
@@ -99,7 +131,7 @@
                 try {
                   const arr = JSON.parse(localStorage.getItem(k) || '[]');
                   if (!Array.isArray(arr)) continue;
-                  const filtrada = arr.filter(g => g.fecha && new Date(g.fecha).getTime() >= limite);
+                  const filtrada = arr.filter(g => (g && String(g.id_guia || g.id || '').indexOf('G-LOCAL-') === 0) || (g && g.fecha && new Date(g.fecha).getTime() >= limite));
                   if (filtrada.length < arr.length) {
                     const antLen = JSON.stringify(arr).length;
                     if (filtrada.length === 0) { localStorage.removeItem(k); liberados += antLen; }
@@ -170,6 +202,7 @@
             k === 'mosexpress_deviceId';
           try {
             localStorage.setItem(key, value);
+            if (_esCritica(key)) { try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(false, key); } catch(_) {} }
             if (_esKeySesion(key)) {
               // Fire-and-forget: si IDB falla, no afecta el flow.
               try { _persistSesionEnIDB && _persistSesionEnIDB(); } catch(_){}
@@ -179,6 +212,7 @@
             const isQuota = e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
             if (!isQuota) {
               console.warn('localStorage error (no quota):', key, e);
+              if (_esCritica(key)) { try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(true, key); } catch(_) {} }
               return false;
             }
             // Quota exceeded → GC seguro + retry
@@ -186,44 +220,47 @@
             console.warn(`[lsSet] Quota — liberados ${lib} bytes, retry: ${key}`);
             try {
               localStorage.setItem(key, value);
+              if (_esCritica(key)) { try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(false, key); } catch(_) {} }
               return true;
             } catch(e2) {
-              // Si SIGUE fallando tras GC: reportar a admin + toast condicional.
-              // NO hacemos localStorage.clear() — preferimos perder este setItem
-              // específico (regenerable) antes que destruir datos protegidos.
-              _reportarQuotaAMos();
-              _toastSiPendientes();
-              console.error('[lsSet] Quota persistente — protegidas intactas, descartado:', key);
-              // Si la key es protegida, último recurso: limpiar TODO lo no protegido
-              if (_PROTEGIDAS.has(key)) {
-                try {
-                  const _backup = {};
-                  _PROTEGIDAS.forEach(k => {
-                    const v = localStorage.getItem(k);
-                    if (v) _backup[k] = v;
-                  });
-                  // [v2.8.278] los borradores de guía (trabajo sin enviar) también se respaldan
-                  try {
-                    for (let _i = 0; _i < localStorage.length; _i++) {
-                      const _k = localStorage.key(_i);
-                      if (_k && _k.lastIndexOf('mosexpress_guia_draft_', 0) === 0) _backup[_k] = localStorage.getItem(_k);
-                    }
-                  } catch(_) {}
-                  localStorage.clear();
-                  Object.keys(_backup).forEach(k => {
-                    try { localStorage.setItem(k, _backup[k]); } catch(_){}
-                  });
-                  localStorage.setItem(key, value);
-                  console.warn('[lsSet] Last-resort reset (solo no-protegidas borradas): ' + key);
-                  return true;
-                } catch(e3) {
-                  console.error('[lsSet] FATAL — no se pudo persistir clave protegida:', key, e3);
-                  return false;
+              // [FASE0 storage] Último recurso SIN localStorage.clear(): borrar solo REGENERABLES
+              // de otras apps, reintentar; si aún falla → banner rojo persistente + reporte.
+              const _n = _borrarRegenerablesAjenos();
+              console.warn('[lsSet] Quota persistente — regenerables ajenos borrados: ' + _n + ' · key: ' + key);
+              try {
+                localStorage.setItem(key, value);
+                if (_esCritica(key)) { try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(false, key); } catch(_) {} }
+                return true;
+              } catch(e3) {
+                _reportarQuotaAMos();
+                _toastSiPendientes();
+                console.error('[lsSet] FATAL quota — no se pudo persistir:', key, e3);
+                if (_esCritica(key) || _esProtegida(key)) {
+                  try { window._meAlmacenamientoBanner && window._meAlmacenamientoBanner(true, key); } catch(_) {}
                 }
+                return false;
               }
-              return false;
             }
           }
+        };
+
+        // [FASE0 storage] Banner ROJO persistente (DOM puro, no toast) cuando falla escribir
+        // pending_sales / cola de cobros / claves protegidas. Se oculta solo si luego esa escritura funciona.
+        window._meAlmacenamientoBanner = (mostrar, key) => {
+          try {
+            let el = document.getElementById('_meStorageBanner');
+            if (!mostrar) { if (el && (!key || el.getAttribute('data-k') === key)) el.remove(); return; }
+            if (!el) {
+              el = document.createElement('div');
+              el.id = '_meStorageBanner';
+              el.setAttribute('role', 'alert');
+              el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483646;background:#dc2626;color:#fff;font:800 14px system-ui,sans-serif;padding:12px 16px;text-align:center;box-shadow:0 2px 12px rgba(0,0,0,.4)';
+              el.textContent = '⚠ No se pudo guardar: no cierres la app, avisa al administrador';
+              (document.body || document.documentElement).appendChild(el);
+            }
+            el.setAttribute('data-k', key || '');
+            try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch(_) {}
+          } catch(_) {}
         };
 
         // [v2.7.56 FIX] lsGet — helper de lectura faltante.
@@ -13859,7 +13896,16 @@
         // ════════════════════════════════════════════════════════════
         const _MUT_KEY = 'mosexpress_mut_dinero_pend';
         const _mutQueueGet = () => { try { return JSON.parse(localStorage.getItem(_MUT_KEY) || '[]'); } catch(_) { return []; } };
-        const _mutQueueSave = (q) => { try { lsSet(_MUT_KEY, JSON.stringify(q.slice(-50))); } catch(_){} };
+        const _mutQueueSave = (q) => {
+            // [FASE0 storage] NUNCA descartar mutaciones de dinero: sin recorte. Sobre 50 = aviso visible + reporte.
+            try {
+              if (q.length > 50) {
+                try { if (typeof agregarToast === 'function') agregarToast('⚠ Cola de cobros larga', q.length + ' cobros pendientes de enviar · conéctate para sincronizar', 'warning'); } catch(_) {}
+                try { if (window.DeviceAuth && typeof DeviceAuth.rpc === 'function') DeviceAuth.rpc('reportar_quota_dispositivo', { deviceId: localStorage.getItem('mosexpress_deviceId') || 'unknown', vendedor: '', pendingSales: q.length, totalKeys: localStorage.length }).catch(() => {}); } catch(_) {}
+              }
+              lsSet(_MUT_KEY, JSON.stringify(q));
+            } catch(_){}
+          };
         // Marca el ticket como "mutación en vuelo" (el merge del polling no lo pisa 20s)
         const _mutMarcar = (ventaLocalId) => {
             const idx = ventasZona.value.findIndex(v => v.id === ventaLocalId);

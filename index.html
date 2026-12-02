@@ -7,7 +7,7 @@
   <script>
     // ── Banner de versión en consola + chequeo de actualización (igual que MOS) ──
     (function () {
-      var V = '2.8.359';   // ⚠ bumpear junto con sw.js + version.json (ESTE es el que compara el auto-update)
+      var V = '2.8.360';   // ⚠ bumpear junto con sw.js + version.json (ESTE es el que compara el auto-update)
       try { window.__ME_V = V; } catch (_) {}   // [658 · PURGANTE] versión ANTES de purgar (telemetría). NO es un bump extra.
       var s = 'font-size:14px;font-weight:900;padding:3px 10px;border-radius:6px;';
       console.log('%c ME (MosExpress) cargado · v' + V + ' ', 'background:#10b981;color:#000;' + s);
@@ -177,14 +177,14 @@
         try {
           if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
             tareas.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
-              return Promise.all(rs.map(function (r) { return r.unregister().catch(function () {}); }));
+              return Promise.all(rs.filter(function (r) { return String(r.scope || '').indexOf('/MosExpress/') > -1; }).map(function (r) { return r.unregister().catch(function () {}); }));
             }).catch(function () {}));
           }
         } catch (_) {}
         try {
           if (window.caches && caches.keys) {
             tareas.push(caches.keys().then(function (ks) {
-              return Promise.all(ks.filter(function (x) { return CACHES_VIVOS.indexOf(x) === -1; })
+              return Promise.all(ks.filter(function (x) { return x.indexOf('mosexpress-') === 0 && CACHES_VIVOS.indexOf(x) === -1; })
                 .map(function (x) { return caches.delete(x).catch(function () {}); }));
             }).catch(function () {}));
           }
@@ -221,7 +221,15 @@
         var yaFue = false;
         var fin = function () {
           if (yaFue) return; yaFue = true;
-          try { localStorage.clear(); } catch (_) {}
+          // [FASE0 storage] sin clear(): solo claves de ME que NO estén en la BLANCA
+          try {
+            var _ks = [];
+            for (var _i = 0; _i < localStorage.length; _i++) { var _k = localStorage.key(_i); if (_k) _ks.push(_k); }
+            _ks.forEach(function (_k) {
+              var esME = _k.lastIndexOf('mosexpress_', 0) === 0 || _k.lastIndexOf('me_', 0) === 0 || _k === 'pending_sales' || _k === '_mos_syncing';
+              if (esME && !protegida(_k)) { try { localStorage.removeItem(_k); } catch (_) {} }
+            });
+          } catch (_) {}
           var kk;
           for (kk in snap) if (Object.prototype.hasOwnProperty.call(snap, kk)) s(kk, snap[kk]);
           var ok = 0; for (kk in snap) if (g(kk) === snap[kk]) ok++;
@@ -293,11 +301,11 @@
           if (!yaSano) {
             try { sessionStorage.setItem('_meAutoHeal', '1'); } catch (e) {}
             var jobs = [];
-            try { if ('serviceWorker' in navigator) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }).catch(function () {})); } catch (e) {}
+            try { if ('serviceWorker' in navigator) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.filter(function (r) { return String(r.scope || '').indexOf('/MosExpress/') > -1; }).map(function (r) { return r.unregister(); })); }).catch(function () {})); } catch (e) {}
             // [658] 'da-device-cache' es la TERCERA réplica del mosexpress_deviceId (LS → IDB → Cache).
             //   Borrarla en la auto-sanación dejaba la identidad colgando de dos patas; combinada con un
             //   "borrar datos del sitio" el equipo renacía como dispositivo NUEVO → esperando aprobación.
-            try { if (window.caches) jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k !== 'da-device-cache'; }).map(function (k) { return caches.delete(k); })); }).catch(function () {})); } catch (e) {}
+            try { if (window.caches) jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf('mosexpress-') === 0; }).map(function (k) { return caches.delete(k); })); }).catch(function () {})); } catch (e) {}
             Promise.all(jobs).catch(function () {}).then(function () { location.reload(); });
             return;   // recargando con caché limpia → Vue baja fresco; el UUID (localStorage) intacto
           }
@@ -8754,6 +8762,6 @@ button:not(:disabled):not([aria-disabled="true"]):active,
 
   </div>
 
-  <script src="js/app.js?v=2.8.359"></script>
+  <script src="js/app.js?v=2.8.360"></script>
 </body>
 </html>
