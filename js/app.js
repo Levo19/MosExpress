@@ -29,7 +29,7 @@
         //   • mosexpress_last_session_loss (debug · regenerable)
         // [v2.7.8] GC inteligente + conservador. NO toca pending_sales, fantasma,
         // config, caja, deviceId ni carrito. Solo regenerables y viejos.
-        const lsSet = (key, value) => {
+        const _lsSetCore = (key, value) => {
           const _PROTEGIDAS = new Set([
             'mosexpress_config', 'mosexpress_caja_activa',
             'mosexpress_session_date', 'mosexpress_session_start',
@@ -273,6 +273,18 @@
             }
           }
         };
+        // [FASE 3 storage] Único punto de paso de las colas críticas: cada escritura (entre o no en localStorage)
+        // se espeja en IndexedDB (asíncrono, nunca lanza). Si el espejo no existe o falla, lsSet se comporta como antes.
+        const lsSet = (key, value) => {
+          const ok = _lsSetCore(key, value);
+          try { if (_espejoCola && _ESPEJO_CLAVES.indexOf(key) > -1) _espejoCola.registrar(key, value, ok); } catch(_) {}
+          return ok;
+        };
+        // Quitar una clave espejada a propósito (hoy ninguna se quita; queda listo para quien lo necesite).
+        const lsRemove = (key) => {
+          try { localStorage.removeItem(key); } catch(_) {}
+          try { if (_espejoCola && _ESPEJO_CLAVES.indexOf(key) > -1) _espejoCola.registrar(key, null, true); } catch(_) {}
+        };
 
         // [FASE0 storage] Banner ROJO persistente (DOM puro, no toast) cuando falla escribir
         // pending_sales / cola de cobros / claves protegidas. Se oculta solo si luego esa escritura funciona.
@@ -336,33 +348,48 @@
                 const d = req.result;
                 if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv');
               };
-              req.onsuccess = () => { this._db = req.result; resolve(this._db); };
+              req.onsuccess = () => {
+                const db = req.result;
+                // [FASE 3 · M2] el sistema (iOS/Safari, otra pestaña con upgrade) puede cerrar la conexión: se descarta y se reabre
+                db.onversionchange = () => { try { db.close(); } catch(_) {} if (this._db === db) this._db = null; };
+                db.onclose = () => { if (this._db === db) this._db = null; };
+                this._db = db; resolve(db);
+              };
               req.onerror = () => reject(req.error);
             });
           },
+          // [FASE 3 · M2] transacción con onabort y un reintento si la conexión cacheada murió (InvalidStateError)
+          async _tx(modo, fn) {
+            let ultimo = null;
+            for (let i = 0; i < 2; i++) {
+              const d = await this._open();
+              try {
+                return await new Promise((ok, ko) => {
+                  let res;
+                  const tx = d.transaction('kv', modo);
+                  tx.oncomplete = () => ok(res);
+                  tx.onerror = () => ko(tx.error);
+                  tx.onabort = () => ko(tx.error || new Error('idb-abort'));
+                  fn(tx.objectStore('kv'), (v) => { res = v; });
+                });
+              } catch (e) {
+                ultimo = e;
+                if (e && e.name === 'InvalidStateError') { try { if (this._db) this._db.close(); } catch(_) {} this._db = null; continue; }
+                throw e;
+              }
+            }
+            throw ultimo || new Error('idb-fallo');
+          },
           async get(key) {
-            const d = await this._open();
-            return new Promise((resolve, reject) => {
-              const tx = d.transaction('kv', 'readonly');
-              const r = tx.objectStore('kv').get(key);
-              r.onsuccess = () => resolve(r.result);
-              r.onerror = () => reject(r.error);
-            });
+            return this._tx('readonly', (st, set) => { const r = st.get(key); r.onsuccess = () => set(r.result); });
           },
           async set(key, value) {
-            const d = await this._open();
             // [v2.5.36] Vue reactive Proxies tienen Symbols que IndexedDB no
             // puede clonar → DataCloneError. Deep clone via JSON antes del put.
-            // Esto evitaba que el catálogo se persistiera y forzaba fallback a
-            // localStorage (con quota issues) → demora al iniciar turno.
             let clean = value;
             try { clean = JSON.parse(JSON.stringify(value)); } catch(_) {}
-            return new Promise((resolve, reject) => {
-              const tx = d.transaction('kv', 'readwrite');
-              tx.objectStore('kv').put(clean, key);
-              tx.oncomplete = () => resolve(true);
-              tx.onerror = () => reject(tx.error);
-            });
+            await this._tx('readwrite', (st) => { st.put(clean, key); });
+            return true;
           },
           async del(key) {
             try {
@@ -376,6 +403,38 @@
             } catch(_) { return false; }
           }
         };
+        // [FASE 3 storage] Espejo IDB de las colas críticas (js/espejo-cola.js). Reutiliza mosexpress_idb/kv con prefijo
+        // `espejo:`. Se declara con var para que lsSet (más arriba) lo vea sin TDZ aunque corra antes de esta línea.
+        var _ESPEJO_CLAVES = ['pending_sales', 'mosexpress_mut_dinero_pend', 'mosexpress_ventas_fantasma'];
+        var _espejoCola = null;
+        try {
+          if (window.EspejoCola && typeof indexedDB !== 'undefined') {
+            _espejoCola = window.EspejoCola.crear({
+              claves: _ESPEJO_CLAVES,
+              idb: { get: (k) => _idbCat.get(k), put: (k, v) => _idbCat.set(k, v) },
+              log: (...a) => { try { console.warn(...a); } catch(_) {} },
+              escribir: (k, v) => lsSet(k, v),
+              quitar: (k) => lsRemove(k),
+              alRestaurar: (lista) => {
+                try {
+                  const reales = lista.filter(x => !x.quitada && x.items !== 0);
+                  if (reales.length && typeof agregarToast === 'function') {
+                    const n = reales.reduce((a, x) => a + (x.items > 0 ? x.items : 0), 0);
+                    agregarToast('Recuperado', n ? (n + ' registro(s) pendiente(s) recuperados de la copia de seguridad') : 'Cola pendiente recuperada de la copia de seguridad', 'info');
+                  }
+                } catch(_) {}
+              }
+            });
+          }
+        } catch(_) { _espejoCola = null; }
+        // Lectura de cola: localStorage y, si la restauración no pudo escribirlo (cuota), el valor rescatado en memoria.
+        const _lsLeerCola = (k) => {
+          let v = null;
+          try { v = localStorage.getItem(k); } catch(_) {}
+          if (v === null || v === undefined) { try { if (_espejoCola) v = _espejoCola.memoria(k); } catch(_) {} }
+          return v;
+        };
+
         // [v2.5.52] Mirror de SESIÓN en IndexedDB (no solo el catálogo).
         // Resuelve el caso "localStorage se borra → app pierde caja viva".
         // IDB es muchísimo más resistente al cleanup automático del browser/OS.
@@ -523,7 +582,7 @@
         try { ventasFantasma.value = JSON.parse(localStorage.getItem('mosexpress_ventas_fantasma') || '[]'); } catch(_){}
         const limpiarVentasFantasma = () => {
             ventasFantasma.value = [];
-            try { localStorage.setItem('mosexpress_ventas_fantasma', '[]'); } catch(_){}
+            try { lsSet('mosexpress_ventas_fantasma', '[]'); } catch(_){}
             mostrarPanelFantasmas.value = false;
         };
         // Sincronizar el ref cuando el .catch escribe en localStorage
@@ -3262,6 +3321,16 @@
         };
 
         const cargarDatos = async () => {
+          // [FASE 3 storage] ANTES de tocar cualquier cola: comparar espejo IDB vs localStorage y restaurar lo perdido.
+          // Nunca lanza ni cuelga (tope 3 s): si IDB falla, se sigue con localStorage como siempre.
+          try {
+            if (_espejoCola) {
+              const _r = await _espejoCola.hidratar();
+              if (_r && _r.restauradas && _r.restauradas.length) {
+                try { ventasFantasma.value = JSON.parse(_lsLeerCola('mosexpress_ventas_fantasma') || '[]'); } catch(_) {}
+              }
+            }
+          } catch(_) {}
           // Generar o recuperar UUID — usa localStorage + cookie como doble respaldo
           if (localStorage.getItem('mosexpress_darkmode') === '1') { darkMode.value = true; document.body.classList.add('dark-mode'); }
           // [v2.7.68 ESTANDARIZACIÓN] Single source of truth: DeviceAuth.deviceId().
@@ -3580,7 +3649,7 @@
               }
           }
           
-          const pendingLocal = localStorage.getItem('pending_sales');
+          const pendingLocal = _lsLeerCola('pending_sales');
           if (pendingLocal) {
               try {
                   const parsed = JSON.parse(pendingLocal);
@@ -14066,7 +14135,7 @@
         // cola persistente con reintento, (c) el merge del polling reconverge.
         // ════════════════════════════════════════════════════════════
         const _MUT_KEY = 'mosexpress_mut_dinero_pend';
-        const _mutQueueGet = () => { try { return JSON.parse(localStorage.getItem(_MUT_KEY) || '[]'); } catch(_) { return []; } };
+        const _mutQueueGet = () => { try { return JSON.parse(_lsLeerCola(_MUT_KEY) || '[]'); } catch(_) { return []; } };
         const _mutQueueSave = (q) => {
             // [FASE0 storage] NUNCA descartar mutaciones de dinero: sin recorte. Sobre 50 = aviso visible + reporte.
             try {
