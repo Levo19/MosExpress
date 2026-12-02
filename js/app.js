@@ -1487,6 +1487,11 @@
         // Reemplaza el array entero para que stockMapZ (computed) se recalcule: los arrays del
         // payload son markRaw, así que mutarlos en sitio no dispararía reactividad.
         let _szPatchTimer = null;
+        // [perf tanda B] APAGADO por defecto. Con true pide me.zona_stock({zona}) (solo mi zona) en cada bump de
+        // 'stock_zonas'. Requiere la RPC de docs/propuesta_1059_zona_stock.sql; si el servidor no la soporta
+        // (la respuesta no trae el eco 'zona') se usa la respuesta completa como siempre.
+        const ME_ZONA_STOCK_POR_ZONA = false;
+        const _zsN = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
         const _patchStockZonasRapido = async () => {
             try {
                 // Si hay una venta cerrándose o una guía procesándose, no se toca el estado a
@@ -1497,16 +1502,23 @@
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/zona_stock`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ p: {} })
+                    body: JSON.stringify({ p: (ME_ZONA_STOCK_POR_ZONA && config.value.zona) ? { zona: config.value.zona } : {} })
                 }, 8000);
                 const d = await r.json().catch(() => null);
                 if (!r.ok || !d || d.ok !== true || !Array.isArray(d.stock)) return;
-                stockZonas.value = d.stock;
-                try { lsSet('mosexpress_stock_zonas', JSON.stringify(d.stock)); } catch(_) {}
-                if (db.value && Array.isArray(db.value.STOCK_ZONAS)) {
-                    db.value.STOCK_ZONAS = markRaw(d.stock);
+                let _stk = d.stock;
+                // Servidor con soporte por zona (eco 'zona'): llegó SOLO mi zona → se reemplazan únicamente las
+                // filas de esa zona y se conservan las de las demás. Sin eco = tabla completa (como siempre).
+                if (ME_ZONA_STOCK_POR_ZONA && d.zona && d.zona === _zsN(config.value.zona)) {
+                    const _otras = (stockZonas.value || []).filter(x => _zsN(x.Zona_ID) !== d.zona);
+                    _stk = _otras.concat(d.stock);
                 }
-                console.log('[stock zona express] ' + d.stock.length + ' filas parchadas (venta en curso intacta)');
+                stockZonas.value = _stk;
+                try { lsSet('mosexpress_stock_zonas', JSON.stringify(_stk)); } catch(_) {}
+                if (db.value && Array.isArray(db.value.STOCK_ZONAS)) {
+                    db.value.STOCK_ZONAS = markRaw(_stk);
+                }
+                console.log('[stock zona express] ' + _stk.length + ' filas parchadas (venta en curso intacta)');
             } catch(_) {}
         };
         const _etiqMarcarSB = async (body) => {
