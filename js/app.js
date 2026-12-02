@@ -1810,6 +1810,27 @@
         const wizardVerificando = ref(false);
         const cajeroWizardInfo = ref(null); // { vendedor, idCaja } del cajero activo en wizard
         let _wizardPollingTimer = null;
+        // [perf tanda B] Guarda común de pollers: (1) un solo tick en vuelo (watchdog `max` ms por si algo se
+        // cuelga), (2) opcionalmente en pausa con la pestaña oculta y (3) al volver a visible dispara UN tick
+        // inmediato (con jitter 0-400ms para no sincronizar todos los pollers). `name` dedupe el registro.
+        const _mePollRun = new Map();
+        const _meGuard = (name, fn, opt) => {
+            const oculta = !(opt && opt.oculta === false), max = (opt && opt.max) || 30000;
+            let busy = false, desde = 0;
+            const run = async () => {
+                if (oculta && document.visibilityState === 'hidden') return;
+                if (busy && (Date.now() - desde) < max) return;
+                busy = true; desde = Date.now();
+                try { return await fn(); } catch (_) {} finally { busy = false; }
+            };
+            if (oculta && name) _mePollRun.set(name, run);
+            return run;
+        };
+        const _meQuitarGuard = (name) => { _mePollRun.delete(name); };
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            _mePollRun.forEach((run) => { setTimeout(() => { try { run(); } catch (_) {} }, Math.random() * 400); });
+        });
         const sesionAnteriorInfo = ref(null);
         const mostrarModalSesionAnterior = ref(false);
         // [v2.7.11] Bloqueo de horario — full-screen overlay si fuera de horario
@@ -2796,6 +2817,7 @@
           _audioRemotoDetener();
           _intervalVendedorCajeroCheck = null;
           if (_wizardPollingTimer) { clearInterval(_wizardPollingTimer); _wizardPollingTimer = null; }
+          _meQuitarGuard('wizCajero');
           _msgDetenerPolling();
           detenerPollingZona();
           detenerCamaraCajero();
@@ -6887,6 +6909,7 @@
 
         const detenerPollingWizard = () => {
             if (_wizardPollingTimer) { clearInterval(_wizardPollingTimer); _wizardPollingTimer = null; }
+            _meQuitarGuard('wizCajero');
             // [v2.8.9] El polling de presencia vive ligado al wizard también.
             if (typeof _wizDetenerPollingPresencia === 'function') _wizDetenerPollingPresencia();
         };
@@ -6929,9 +6952,10 @@
             // Polling 3s mientras el wizard está abierto
             detenerPollingWizard();
             if (!offlineMode.value && API_URL !== 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') {
-                _wizardPollingTimer = setInterval(() => {
-                    verificarCajeroEnZonaWizard(configWizard.value.zona, true); // silent: no parpadea
-                }, 3000);
+                // [perf tanda B] 3s→7s + guarda en vuelo + pausa con pestaña oculta (tablet parada en el login)
+                _wizardPollingTimer = setInterval(_meGuard('wizCajero', () =>
+                    verificarCajeroEnZonaWizard(configWizard.value.zona, true) // silent: no parpadea
+                ), 7000);
             }
         };
 
@@ -7111,11 +7135,11 @@
             if (offlineMode.value || API_URL === 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') return;
             try {
                 const token = await _mintTokenSB();
-                const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/presencia_por_zona`, {
+                const res = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/presencia_por_zona`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + token, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
                     body: JSON.stringify({})
-                });
+                }, 8000);
                 if (!res.ok) return;
                 const d = await res.json();
                 if (d && typeof d === 'object') wizPresenciaPorZona.value = d;
@@ -7125,11 +7149,18 @@
             _wizCargarPresencia();
             if (_wizPresenciaTimer) clearInterval(_wizPresenciaTimer);
             if (!offlineMode.value && API_URL !== 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') {
-                _wizPresenciaTimer = setInterval(_wizCargarPresencia, 2000);  // [fix rezago] 4s→2s: presencia mas viva
+                // [perf tanda B] 2s→7s + guarda en vuelo + pausa con pestaña oculta (al volver: tick inmediato).
+                // Safety: si el login ya se completó (y no es modo 2º equipo) el timer se apaga solo.
+                const _run = _meGuard('wizPresencia', () => {
+                    if (config.value.completado && !extModo.value) { _wizDetenerPollingPresencia(); return; }
+                    return _wizCargarPresencia();
+                });
+                _wizPresenciaTimer = setInterval(_run, 7000);
             }
         };
         const _wizDetenerPollingPresencia = () => {
             if (_wizPresenciaTimer) { clearInterval(_wizPresenciaTimer); _wizPresenciaTimer = null; }
+            _meQuitarGuard('wizPresencia');
         };
 
         // ── [v2.8.191] Día de negocio SIEMPRE en TZ Perú (regla del ecosistema:
@@ -8545,9 +8576,11 @@
             _intentarImpresoras();
             // Re-poll cajeros activos cada 30s mientras el wizard está abierto
             // (no parpadea — solo actualiza el cache silencioso)
-            setInterval(() => {
-                if (!config.value.completado) _wizCargarCajerosActivos();
-            }, 30000);
+            // [perf tanda B] sigue activo solo mientras NO hay login (ya era no-op después); ahora además
+            // en pausa con pestaña oculta y con guarda en vuelo.
+            setInterval(_meGuard('wizCajerosTodos', () => {
+                if (!config.value.completado) return _wizCargarCajerosActivos();
+            }), 30000);
         };
         // Ejecutarlo cuando se monte
         setTimeout(() => { try { wizBootData(); } catch(e) {} }, 100);
