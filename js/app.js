@@ -7325,11 +7325,13 @@
             if (_wizHeartbeatTimer) clearInterval(_wizHeartbeatTimer);
             // 30s (antes 60s): mantiene al cajero "vivo" bajo la ventana de recencia de 90s de la RPC
             // presencia_por_zona → nada de coronas fantasma y desaparición rápida al irse.
-            _wizHeartbeatTimer = setInterval(_wizRegistrarPresencia, 30000);
+            // [perf tanda B] 30s→45s + guarda en vuelo. NO se pausa oculta (sigue "vivo"). 45s y no 60s: la RPC
+            // presencia_por_zona filtra por pulso <90s; con 60s un solo pulso lento/throttled haría parpadear la corona.
+            _wizHeartbeatTimer = setInterval(_meGuard('heartbeat', _wizRegistrarPresencia, { oculta: false }), 45000);
             // [fix #3] extras de la caja en vivo desde el backend (ambos equipos) + poll cada 12s.
             try { _cargarExtrasCaja(); } catch (e) {}
             if (_extrasPollTimer) clearInterval(_extrasPollTimer);
-            _extrasPollTimer = setInterval(() => { try { if (document.visibilityState === 'visible') _cargarExtrasCaja(); } catch (e) {} }, 12000);
+            _extrasPollTimer = setInterval(_meGuard('extrasCaja', _cargarExtrasCaja), 20000);   // [perf tanda B] 12s→20s + guarda en vuelo (pausa oculta en _meGuard)
         };
         const _wizDetenerHeartbeat = () => {
             if (_wizHeartbeatTimer) { clearInterval(_wizHeartbeatTimer); _wizHeartbeatTimer = null; }
@@ -7862,7 +7864,10 @@
                 if (_extCierreTimer) clearInterval(_extCierreTimer);
                 const info = _extInfoExt(); if (!info || !info.idDia) return;
                 _extEsExtension.value = true;
+                let _cierreBusy = false, _cierreDesde = 0;   // [perf tanda B] guarda en vuelo
                 _extCierreTimer = setInterval(async () => {
+                    if (_cierreBusy && (Date.now() - _cierreDesde) < 30000) return;
+                    _cierreBusy = true; _cierreDesde = Date.now();
                     try {
                         const r = await _extRpc('extension_debe_cerrar', { idDia: info.idDia, deviceId: _extDevId() });
                         if (r && r.ok && r.debeCerrar) {
@@ -7883,7 +7888,8 @@
                             setTimeout(() => location.reload(), 1500);
                         }
                     } catch (e) { /* fail-safe */ }
-                }, 8000);   // [fix cascada] 15s→8s: la extensión se cierra más rápido cuando el principal cierra
+                    finally { _cierreBusy = false; }
+                }, 15000);   // [perf tanda B] 8s→15s (+guarda). Sigue en background a propósito (cierre en cascada)
             } catch (e) {}
         };
         // [2.8.271 GARANTÍA (b)] IDEMPOTENCIA AL ABRIR. Un equipo que YA está vinculado JAMÁS debe volver a
@@ -7936,7 +7942,7 @@
             //   solicitante ahora es EXPLÍCITO: solo por el botón "📲 Este es mi 2º equipo" (wizExtTocar → _extPedir
             //   con args). Un login normal SOLO se registra como principal y escucha pedidos entrantes (tick).
             _extRegistrarPrincipal();
-            if (_extPollPpal) clearInterval(_extPollPpal); _extPollPpal = setInterval(() => { if (!document.hidden) _extPrincipalTick(); }, 12000);
+            if (_extPollPpal) clearInterval(_extPollPpal); _extPollPpal = setInterval(_meGuard('extPpal', _extPrincipalTick), 20000);   // [perf tanda B] 12s→20s + guarda en vuelo (ya pausaba oculta)
             // [carga DB 2026-10] 2s→12s y pausado en background (extension_pendientes: 83k llamadas/33h). Solo detecta que un 2º equipo
             // pidió vincularse a este (caso raro): peor caso ~12s hasta ver el aviso. Al volver a primer plano se consulta al instante.
             if (!window.__extVisHook) { window.__extVisHook = true; document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && _extPollPpal) { try { _extPrincipalTick(); } catch (_) {} } }); }
