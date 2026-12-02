@@ -7344,9 +7344,9 @@
             if (_wizHeartbeatTimer) clearInterval(_wizHeartbeatTimer);
             // 30s (antes 60s): mantiene al cajero "vivo" bajo la ventana de recencia de 90s de la RPC
             // presencia_por_zona → nada de coronas fantasma y desaparición rápida al irse.
-            // [perf tanda B] 30s→45s + guarda en vuelo. NO se pausa oculta (sigue "vivo"). 45s y no 60s: la RPC
+            // [perf tanda B] 30s→40s + guarda en vuelo. NO se pausa oculta (sigue "vivo"). 40s y no 60s: la RPC
             // presencia_por_zona filtra por pulso <90s; con 60s un solo pulso lento/throttled haría parpadear la corona.
-            _wizHeartbeatTimer = setInterval(_meGuard('heartbeat', _wizRegistrarPresencia, { oculta: false }), 45000);
+            _wizHeartbeatTimer = setInterval(_meGuard('heartbeat', _wizRegistrarPresencia, { oculta: false }), 40000);
             // [fix #3] extras de la caja en vivo desde el backend (ambos equipos) + poll cada 12s.
             try { _cargarExtrasCaja(); } catch (e) {}
             if (_extrasPollTimer) clearInterval(_extrasPollTimer);
@@ -7355,6 +7355,7 @@
         const _wizDetenerHeartbeat = () => {
             if (_wizHeartbeatTimer) { clearInterval(_wizHeartbeatTimer); _wizHeartbeatTimer = null; }
             if (_extrasPollTimer) { clearInterval(_extrasPollTimer); _extrasPollTimer = null; }
+            _meQuitarGuard('extrasCaja');
             try { _extDetener(); } catch (e) {}   // [companion]
         };
         // ── [v2.8.12] Baja EXPLÍCITA de presencia (cerrar sesión / cerrar caja). ──
@@ -7964,11 +7965,12 @@
             if (_extPollPpal) clearInterval(_extPollPpal); _extPollPpal = setInterval(_meGuard('extPpal', _extPrincipalTick), 20000);   // [perf tanda B] 12s→20s + guarda en vuelo (ya pausaba oculta)
             // [carga DB 2026-10] 2s→12s y pausado en background (extension_pendientes: 83k llamadas/33h). Solo detecta que un 2º equipo
             // pidió vincularse a este (caso raro): peor caso ~12s hasta ver el aviso. Al volver a primer plano se consulta al instante.
-            if (!window.__extVisHook) { window.__extVisHook = true; document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && _extPollPpal) { try { _extPrincipalTick(); } catch (_) {} } }); }
+            // [B2] el tick al volver a visible ya lo da _meGuard('extPpal') (hook propio retirado: duplicaba).
         };
         const _extDetener = () => {
             if (_extPollReq) { clearInterval(_extPollReq); _extPollReq = null; }
             if (_extPollPpal) { clearInterval(_extPollPpal); _extPollPpal = null; }
+            _meQuitarGuard('extPpal');
             if (_extCierreTimer) { clearInterval(_extCierreTimer); _extCierreTimer = null; }
             // [100x A1/A2] liberar cámara (permiso/LED) + cerrar el overlay QR/aprobación con sus timers rotT/pollT/autoT.
             try { _extPararScanner(); } catch (e) {}
@@ -8575,6 +8577,7 @@
         //   · estado impresoras de TODAS las zonas (1 fetch bulk)
         //   · últimos users, mensaje del jefe, clima (localStorage / fetch ligero)
         // El catálogo ya lo descarga `cargarDatos()` en paralelo.
+        let _wizCajerosTodosTimer = null;   // [B5] handle para no duplicar el interval si wizBootData se repite
         const wizBootData = () => {
             _wizCargarUltimosUsers();
             _wizCargarMensajeJefe();
@@ -8599,7 +8602,8 @@
             // (no parpadea — solo actualiza el cache silencioso)
             // [perf tanda B] sigue activo solo mientras NO hay login (ya era no-op después); ahora además
             // en pausa con pestaña oculta y con guarda en vuelo.
-            setInterval(_meGuard('wizCajerosTodos', () => {
+            if (_wizCajerosTodosTimer) clearInterval(_wizCajerosTodosTimer);
+            _wizCajerosTodosTimer = setInterval(_meGuard('wizCajerosTodos', () => {
                 if (!config.value.completado) return _wizCargarCajerosActivos();
             }), 30000);
         };
@@ -9193,7 +9197,7 @@
                     montoAperturaMemoria.value = 0;
                     try { localStorage.removeItem('mosexpress_caja_activa'); } catch(_){}
                     try { extrasMovimientos.value = []; lsSet('mosexpress_extras_sesion', '[]'); } catch(_){}
-                    try { if (_cobrosAsigPollTimer) { clearInterval(_cobrosAsigPollTimer); _cobrosAsigPollTimer = null; } } catch(_){}
+                    try { if (_cobrosAsigPollTimer) { clearInterval(_cobrosAsigPollTimer); _cobrosAsigPollTimer = null; } _meQuitarGuard('cobrosAsig'); } catch(_){}
                     // [fix #2 disp-2 "abriendo caja"] Si soy CAJERO y la caja se cerró en el server, NO dejar
                     //   `esCajero && !cajaAbierta` (limbo "Abriendo tu caja..."). Reset COMPLETO a wizard Paso 1,
                     //   igual que el principal — para extensión (cascada) o para cualquier caja cerrada desde admin.
