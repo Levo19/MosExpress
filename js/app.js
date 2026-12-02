@@ -12066,27 +12066,97 @@
         // "5 soles de Cintia". El cajero sigue su flujo normal —marca el ticket como VIRTUAL—
         // y el servidor se encarga de casar el Yape con el ticket por monto y hora.
         //
-        // El servidor marca el Yape como anunciado en la MISMA consulta que lo entrega, así que
-        // aunque haya dos cajas abiertas en la zona, cada Yape se canta UNA sola vez.
+        // [1064] El servidor entrega el Yape a UNA caja y lo reserva 45 s; la caja lo confirma
+        // (yape_anuncio_ok) recién después de decirlo. Sin confirmación vuelve a entregarse, así que
+        // un Yape no se pierde si se cae la red o la pestaña; y dos cajas no lo cantan a la vez.
         // ══════════════════════════════════════════════════════════════
         const yapeUltimos = ref([]);          // los últimos cantados, para la burbuja visual
         let _yapeTimer = null;
 
+        const _yapeUtter = (frase) => {
+            // Android: si quedó una utterance colgada (pasa tras un cambio de pestaña), la cola
+            // no avanza y nunca suena. Un cancel antes de hablar la destraba.
+            try { if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); } catch (_) {}
+            const u = new SpeechSynthesisUtterance(frase);
+            u.lang = 'es-PE'; u.rate = 0.95; u.pitch = 1.05; u.volume = 1;
+            // voz en español si el equipo tiene alguna; si no, la del sistema
+            const vs = window.speechSynthesis.getVoices() || [];
+            const es = vs.find(v => /^es/i.test(v.lang || ''));
+            if (es) u.voice = es;
+            return u;
+        };
         const _yapeHablar = (frase) => {
             try {
                 if (!('speechSynthesis' in window)) return;
                 if (voiceEnabled && voiceEnabled.value === false) return;
-                // Android: si quedó una utterance colgada (pasa tras un cambio de pestaña), la cola
-                // no avanza y nunca suena. Un cancel antes de hablar la destraba.
-                try { if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); } catch (_) {}
-                const u = new SpeechSynthesisUtterance(frase);
-                u.lang = 'es-PE'; u.rate = 0.95; u.pitch = 1.05; u.volume = 1;
-                // voz en español si el equipo tiene alguna; si no, la del sistema
-                const vs = window.speechSynthesis.getVoices() || [];
-                const es = vs.find(v => /^es/i.test(v.lang || ''));
-                if (es) u.voice = es;
-                window.speechSynthesis.speak(u);
+                window.speechSynthesis.speak(_yapeUtter(frase));
             } catch (_) {}
+        };
+
+        // [1064] Anuncio en DOS FASES. El servidor entrega el Yape SIN marcarlo anunciado (ack_mode); recién
+        // cuando la voz terminó (onend, tope 15 s: hay Android que nunca dispara onend) se confirma con
+        // yape_anuncio_ok. Si la respuesta se pierde, la pestaña muere o la voz falla (onerror), el servidor lo
+        // vuelve a entregar a los 45 s a la caja que consulte (máximo 3 entregas). Si el servidor no responde
+        // data.ack (SQL 1064 sin aplicar o revertido), se usa el camino de siempre.
+        // Resuelve true = se dijo (o venció el tope), false = no se pudo decir (no se confirma).
+        const _yapeHablarEsperar = (frase) => new Promise((resolve) => {
+            let listo = false, tope = null;
+            const fin = (dicho) => { if (listo) return; listo = true; if (tope) clearTimeout(tope); resolve(dicho); };
+            try {
+                if (!('speechSynthesis' in window) || (voiceEnabled && voiceEnabled.value === false)) { fin(false); return; }
+                const u = _yapeUtter(frase);
+                u.onend = () => fin(true);
+                u.onerror = () => fin(false);
+                tope = setTimeout(() => fin(true), 15000);
+                window.speechSynthesis.speak(u);
+            } catch (_) { fin(false); }
+        });
+        const _yapeYaCantados = new Map();   // id -> ms: cantado acá; si vuelve (ok perdido) no se repite, solo se confirma
+        const _yapeEnCurso = new Set();      // ids en la cola de voz de este equipo
+        let _yapeCola = Promise.resolve();
+        const _yapeOk = async (ids) => {
+            // 1 intento + 2 reintentos. Si los 3 fallan, el servidor lo re-entrega a los 45 s y _yapeYaCantados
+            // evita que este mismo equipo lo vuelva a cantar.
+            for (let intento = 0; intento < 3; intento++) {
+                if (intento) await new Promise(r => setTimeout(r, intento === 1 ? 1500 : 4000));
+                try {
+                    const _tk = await _mintTokenSB({ poll: true });
+                    if (!_tk) continue;
+                    const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/yape_anuncio_ok`, {
+                        method: 'POST',
+                        headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + _tk,
+                                   'Content-Profile': 'me', 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ p: { ids } })
+                    }, 8000);
+                    if (r.status === 404) return false;   // RPC inexistente (SQL revertido): nada que confirmar
+                    const d = await r.json().catch(() => null);
+                    if (d && d.ok) return true;
+                } catch (_) { /* red: reintento */ }
+            }
+            return false;
+        };
+        const _yapeProcesarAck = (arr) => {
+            const ahora = Date.now();
+            for (const [k, t] of _yapeYaCantados) { if (ahora - t > 3600000) _yapeYaCantados.delete(k); }
+            arr.forEach((y) => {
+                const id = String(y && y.id);
+                if (!y || !id || _yapeEnCurso.has(id)) return;
+                if (_yapeYaCantados.has(id)) { _yapeOk([y.id]).catch(() => {}); return; }
+                _yapeEnCurso.add(id);
+                // en fila: una voz termina antes de que empiece la siguiente (antes se espaciaban 2.6 s y el cancel
+                // de la segunda podía cortar a la primera)
+                _yapeCola = _yapeCola.then(async () => {
+                    try {
+                        try { sonidos.coin && sonidos.coin(); } catch (_) {}
+                        const frase = _yapeFrase(y);
+                        agregarToast('💜 Yape recibido', frase, 'success');
+                        yapeUltimos.value = [{ ...y, t: Date.now() }, ...yapeUltimos.value].slice(0, 6);
+                        const dicho = await _yapeHablarEsperar(frase);
+                        if (dicho) { _yapeYaCantados.set(id, Date.now()); _yapeOk([y.id]).catch(() => {}); }
+                    } finally { _yapeEnCurso.delete(id); }
+                    await new Promise(r => setTimeout(r, 400));
+                }).catch(() => {});
+            });
         };
 
         // "treinta céntimos · yape de Javier" / "cinco soles con sesenta · yape de Javier":
@@ -12123,11 +12193,15 @@
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + _tk,
                                'Content-Profile': 'me', 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ p: { zona: config.value.zona } })
+                    body: JSON.stringify({ p: { zona: config.value.zona, ack_mode: true,
+                        deviceId: (() => { try { return localStorage.getItem('mosexpress_deviceId') || deviceId.value || ''; } catch (_) { return ''; } })() } })
                 }, 12000);
                 const d = await r.json().catch(() => null);
                 const arr = (d && d.ok && d.data && Array.isArray(d.data.yapes)) ? d.data.yapes : [];
                 if (!arr.length) return;
+                // [1064] servidor con dos fases: cantar en fila y confirmar al terminar cada voz
+                if (d.data.ack === true) { _yapeProcesarAck(arr); return; }
+                // servidor sin 1064: ya los marcó anunciados al entregarlos (camino de 2.8.360)
                 arr.forEach((y, i) => {
                     // se espacian para que no se pisen las voces cuando entran dos juntos
                     setTimeout(() => {
