@@ -262,6 +262,7 @@
                   return true;
                 } catch(e4) { e3 = e4; }
                 _reportarQuotaAMos();
+                try { window.StorageTele && window.StorageTele.cuota(); } catch(_) {}   // [1066] telemetría: evento de cuota (tope 1/10 min)
                 _toastSiPendientes();
                 console.error('[lsSet] FATAL quota — no se pudo persistir:', key, e3);
                 if (_esCritica(key)) {
@@ -2881,6 +2882,34 @@
           // propio equipo puede renovarlo. Sin esto, una tablet que queda abierta horas terminaba
           // con token muerto → el monitoreo fallaba "FCM 3x". Ahora se mantiene fresco solo.
           setInterval(() => { try { if (config.value.completado && config.value.vendedor) _pushInit(); } catch(_){} }, 30 * 60 * 1000);
+
+          // [1066 · ALMACENAMIENTO FASE 2] Telemetría del almacenamiento (módulo común MOS/assets/storage/telemetria-storage.js):
+          // 1 reporte al día + uno extra por cuota llena (lsSet). Arranca cuando hay sesión (wizard completo + vendedor);
+          // RPC mos.reportar_storage con el JWT de ME (mint-me, claim app=mosExpress). Solo lee; nunca lanza.
+          const _stTeleArrancar = () => {
+              try {
+                  if (!window.StorageTele || !(config.value.completado && config.value.vendedor)) return false;
+                  return window.StorageTele.iniciar({
+                      app: 'ME',
+                      version: window.__ME_V || '',
+                      deviceId: () => deviceId.value || localStorage.getItem('mosexpress_deviceId') || '',
+                      rpc: async (fn, p) => {
+                          const tk = await _mintTokenSB({ poll: true });
+                          const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+                              method: 'POST',
+                              headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk, 'Accept-Profile': 'mos', 'Content-Profile': 'mos', 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ p: p || {} })
+                          }, 8000);
+                          return r.ok ? r.json() : null;
+                      }
+                  }) === true;
+              } catch(_) { return false; }
+          };
+          setTimeout(() => {
+              if (_stTeleArrancar()) return;
+              let _stIntentos = 0;
+              const _stTimer = setInterval(() => { if (_stTeleArrancar() || ++_stIntentos > 40) clearInterval(_stTimer); }, 30 * 1000);   // 20 min máx
+          }, 10000);
 
           // [Mensajería] Polling de la bandeja (badge no-leídos) — solo si logueado.
           // Si arranca antes del wizard, _msgCargarInbox hace early-return; el setInterval
