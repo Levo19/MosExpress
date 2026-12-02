@@ -8587,8 +8587,7 @@
                 // corre si la caja no tiene estación asignada): el Yape llegaba, se veía en el
                 // anillo, y nadie lo cantaba.
                 try { yapeArrancar(); } catch (_) {}
-                if (_mcTimerVoz) clearInterval(_mcTimerVoz);
-                _mcTimerVoz = setInterval(() => { try { _yapeRevisar(); } catch (_) {} }, 6000);
+                // [perf tanda B] el timer propio de 6s se retiró: yapeArrancar ya deja UN respaldo de 30s + realtime.
                 if (_mcTimerWarm) clearInterval(_mcTimerWarm);
                 _mcVozCaliente(); _mcTimerWarm = setInterval(_mcVozCaliente, 8000);
                 try { _yapeRevisar(); } catch (_) {}
@@ -11965,8 +11964,16 @@
                 return t + (quien ? ', yape de ' + quien : ', yape');
             } catch (_) { return (y && y.frase) || 'Llegó un Yape'; }
         };
+        // [perf tanda B] El Yape solo se canta en el equipo con la caja abierta de la zona (cajero) o en la
+        // estación de cobro. Vendedores NO consultan (además el servidor marca "anunciado" al entregar → un
+        // vendedor se lo robaba al cajero). Guarda en vuelo: nunca dos consultas simultáneas.
+        let _yapeBusy = false, _yapeBusyDesde = 0;
+        const _yapeDebeEscuchar = () => !!((config.value.esCajero && cajaAbierta.value) || modoCajero.value);
         const _yapeRevisar = async () => {
             if (offlineMode.value || !config.value.zona) return;
+            if (!_yapeDebeEscuchar()) { try { yapeDetener(); } catch (_) {} return; }
+            if (_yapeBusy && (Date.now() - _yapeBusyDesde) < 15000) return;
+            _yapeBusy = true; _yapeBusyDesde = Date.now();
             try {
                 const _tk = await _mintTokenSB();
                 if (!_tk) return;
@@ -11990,6 +11997,7 @@
                     }, i * 2600);
                 });
             } catch (_) { /* sin red: se reintenta al próximo ciclo */ }
+            finally { _yapeBusy = false; }
         };
 
         // [856] Bloque de verificación para el ticket de cierre.
@@ -12008,12 +12016,13 @@
         };
 
         const yapeArrancar = () => {
+            if (!_yapeDebeEscuchar()) { if (_yapeTimer) yapeDetener(); return; }
             if (_yapeTimer) return;
             _yapeRevisar();
-            // [carga DB 2026-10] 8s→10s (45.9k llamadas/33h). Propósito: anunciar por voz los Yapes recibidos; el servidor
-            // devuelve los pendientes, así que un Yape se anuncia a lo sumo ~10s (+ latencia) después de llegar. Sin pausa en
-            // background a propósito: el cajero oye el anuncio aunque la pestaña esté oculta.
-            _yapeTimer = setInterval(_yapeRevisar, 10000);
+            // [perf tanda B] respaldo cada 30s (antes 10s + 6s en modo estación). El aviso inmediato lo da el
+            // realtime me.ops_meta 'yapes' (≈250ms); este timer solo cubre eventos perdidos / canal caído (≤30s).
+            // Sin pausa en background a propósito: el cajero oye el anuncio aunque la pestaña esté oculta.
+            _yapeTimer = setInterval(_yapeRevisar, 30000);
         };
         const yapeDetener = () => { if (_yapeTimer) { clearInterval(_yapeTimer); _yapeTimer = null; } };
 
