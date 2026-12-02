@@ -128,6 +128,7 @@
         var v = (ver.get(k) || 0) + 1; ver.set(k, v);
         var rec = { valor: valor, ts: nuevoTs(k), ver: v, h: huella(valor) };
         if (okLS !== false) { var m = leerMeta(); m[k] = { ts: rec.ts, h: rec.h }; escribirMeta(m); enMemoria.delete(k); }
+        else if (valor !== null) enMemoria.set(k, valor);   // [ronda4 M1] el valor vivo que no entró queda en memoria: la fusión de arranque lo ve
         pend.set(k, rec);
         Promise.resolve().then(volcar);
       } catch (_) {}
@@ -152,7 +153,11 @@
         var lista = Array.from(claves);
         var v0 = {}; lista.forEach(function (k) { v0[k] = ver.get(k) || 0; });
         var espejos = {};
-        for (var i = 0; i < lista.length; i++) { var kk = lista[i]; espejos[kk] = await idb.get(PFX + kk); if (cancelado) return; }
+        // [ronda4 M1] Todas las lecturas se EMITEN de golpe, antes de que la app pueda escribir: IDB las atiende en orden de
+        // creación, así una escritura viva durante la hidratación no pisa el espejo que se va a leer de las claves siguientes.
+        var lecturas = lista.map(function (kk) { try { return Promise.resolve(idb.get(PFX + kk)); } catch (e) { return Promise.reject(e); } });
+        var vals = await Promise.all(lecturas); if (cancelado) return;
+        lista.forEach(function (kk, i) { espejos[kk] = vals[i]; });
         var ls = LS();
         var restauradas = [];
         for (var j = 0; j < lista.length; j++) {
@@ -163,8 +168,9 @@
             // …pero si localStorage estaba perdido (se habría restaurado) y la app ya escribió algo, se FUSIONA sin perder lo restaurable
             try {
               if (opts.fusionar && esp && esp.valor !== null && decidir(cur0[k], esp, (meta0 && meta0[k]) || null) === 'espejo') {
-                var fus = opts.fusionar(k, cur, esp.valor);
-                if (typeof fus === 'string' && fus !== cur) {
+                var curF = (cur === null && enMemoria.has(k)) ? enMemoria.get(k) : cur;   // la escritura viva pudo no entrar en localStorage
+                var fus = opts.fusionar(k, curF, esp.valor);
+                if (typeof fus === 'string' && fus !== curF) {
                   var okF = opts.escribir ? opts.escribir(k, fus) !== false : (ls.setItem(k, fus), true);
                   restauradas.push({ clave: k, items: -1, bytes: fus.length, fallo: !okF, quitada: false, desde: 'fusion' });
                 }
