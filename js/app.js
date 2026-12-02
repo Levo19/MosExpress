@@ -2231,6 +2231,7 @@
             esPantallaVertical.value = window.innerHeight > window.innerWidth;
         };
         const updateOnlineStatus = () => {
+            try { _mintReset(); } catch (_) {}   // [perf tanda B M1] red cambió: olvidar la ventana negativa de mint-me
             // [v2.7.0] Solo manejamos eventos del browser para reaccionar rápido
             // al "se desenchufó el cable". El estado REAL viene del heartbeat ping
             // (más abajo) que consulta el backend cada 30s. navigator.onLine es
@@ -2272,6 +2273,7 @@
                 // ── SUCCESS ──
                 _pingFailCount = 0;
                 if (wasOffline) {
+                    try { _mintReset(); } catch (_) {}   // [M1] recuperó: mint-me sin espera
                     offlineMode.value = false;
                     conexionEstado.value = 'ONLINE';
                     try { playOnlineBack?.(); } catch(_){}
@@ -4395,6 +4397,7 @@
         };
 
         const sincronizarDatos = async () => {
+           try { _mintReset(); } catch (_) {}   // [M1] la cola de ventas nunca espera la ventana negativa
            if (offlineMode.value || pendingSales.value.length === 0 || isSyncing.value || API_URL === 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') return;
            // Mutex cross-tab: evita que dos pestañas sincronicen al mismo tiempo
            const _syncTs = parseInt(localStorage.getItem('_mos_syncing') || '0', 10);
