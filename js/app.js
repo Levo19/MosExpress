@@ -4329,6 +4329,7 @@
                     // Al (re)suscribir, resync por si perdimos un UPDATE mientras el WS dormía.
                     // Money-safe: pasa por el mismo núcleo que el poller (no re-descarga si no subió).
                     if (status === 'SUBSCRIBED') {
+                        try { _yapeRevisar(); } catch(_) {}   // [M2] un Yape pudo llegar mientras el WS dormía
                         try { _chequearVersionCatalogo(); } catch(_) {}
                     }
                 });
@@ -12026,7 +12027,10 @@
         // estación de cobro. Vendedores NO consultan (además el servidor marca "anunciado" al entregar → un
         // vendedor se lo robaba al cajero). Guarda en vuelo: nunca dos consultas simultáneas.
         let _yapeBusy = false, _yapeBusyDesde = 0;
-        const _yapeDebeEscuchar = () => !!((config.value.esCajero && cajaAbierta.value) || modoCajero.value);
+        // M3: un equipo que no puede hablar (voz apagada o sin speechSynthesis) NO consulta: el servidor marca el Yape
+        // como anunciado al entregarlo, y nadie lo cantaría.
+        const _yapeDebeEscuchar = () => !!(((config.value.esCajero && cajaAbierta.value) || modoCajero.value)
+            && voiceEnabled.value !== false && ('speechSynthesis' in window));
         const _yapeRevisar = async () => {
             if (offlineMode.value || !config.value.zona) return;
             if (!_yapeDebeEscuchar()) { try { yapeDetener(); } catch (_) {} return; }
@@ -12085,7 +12089,10 @@
         const yapeDetener = () => { if (_yapeTimer) { clearInterval(_yapeTimer); _yapeTimer = null; } };
         // [perf tanda B] arranca/para solo al abrir/cerrar la caja o la estación (sin esperar al poll de ventas, que se
         // pausa con la pestaña oculta). Cierra el timer en vendedores y tras el cierre de caja.
-        watch([cajaAbierta, modoCajero], () => { try { yapeArrancar(); } catch (_) {} });
+        watch([cajaAbierta, modoCajero, voiceEnabled], () => { try { yapeArrancar(); } catch (_) {} });
+        // M2: al reconectar / volver a primer plano se revisa YA (con la guarda en vuelo de _yapeRevisar).
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { try { _yapeRevisar(); } catch (_) {} } });
+        window.addEventListener('online', () => { try { _yapeRevisar(); } catch (_) {} });
 
         const confirmarCredito = async () => {
             const _esTrab = credTipo.value === 'trabajador';
