@@ -2735,7 +2735,7 @@
 
           // Bloqueo remoto del usuario — polling cada 30s + check inicial al cargar
           setTimeout(_checkBloqueoUsuario, 4000);
-          _intervalBloqueoPoll = setInterval(_checkBloqueoUsuario, 120 * 1000);  // [CERO-GAS] pollea la RPC mos.estado_bloqueo_usuario (directo, cero-fallback; el GAS getEstadoBloqueoUsuario fue eliminado). 120s: 2min de latencia en detectar bloqueo es aceptable (seguridad).
+          _intervalBloqueoPoll = setInterval(_meGuard('bloqueo', _checkBloqueoUsuario), 120 * 1000);   // [perf tanda B] guarda en vuelo + pausa oculta (tick inmediato al volver) |  // [CERO-GAS] pollea la RPC mos.estado_bloqueo_usuario (directo, cero-fallback; el GAS getEstadoBloqueoUsuario fue eliminado). 120s: 2min de latencia en detectar bloqueo es aceptable (seguridad).
           // [v2.7.11] Arrancar check de horario cada 5min
           arrancarHorarioCheckInterval();
 
@@ -2809,7 +2809,7 @@
           clearInterval(_intervalMidnight);
           clearInterval(_intervalCajaRetry);
           clearInterval(_intervalVendedorCajeroCheck);
-          if (_intervalBloqueoPoll) { clearInterval(_intervalBloqueoPoll); _intervalBloqueoPoll = null; }
+          if (_intervalBloqueoPoll) { clearInterval(_intervalBloqueoPoll); _intervalBloqueoPoll = null; } _meQuitarGuard('bloqueo');
           if (_intervalBloqueoCountdown) { clearInterval(_intervalBloqueoCountdown); _intervalBloqueoCountdown = null; }
           if (_intervalGps) { clearInterval(_intervalGps); _intervalGps = null; }
           _detenerPollerCatalogo();
@@ -11440,11 +11440,11 @@
             if (!silencioso) msgCargandoInbox.value = true;
             try {
                 const token = await _mintTokenSB();
-                const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/mis_mensajes`, {
+                const res = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/mis_mensajes`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + token, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
                     body: JSON.stringify({ p: { id_personal: _msgIdPersonal(), zona: _msgZona(), limit: 50 } })
-                });
+                }, 10000);
                 if (!res.ok) return;
                 const d = await res.json();
                 const lista = Array.isArray(d) ? d : (d && Array.isArray(d.mensajes) ? d.mensajes : []);
@@ -11473,10 +11473,11 @@
             if (_msgPollTimer) clearInterval(_msgPollTimer);
             if (offlineMode.value || API_URL === 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') return;
             _msgCargarInbox(true);
-            _msgPollTimer = setInterval(() => _msgCargarInbox(true), 45 * 1000);
+            _msgPollTimer = setInterval(_meGuard('mensajes', () => _msgCargarInbox(true)), 45 * 1000);   // [perf tanda B] guarda + pausa oculta
         };
         const _msgDetenerPolling = () => {
             if (_msgPollTimer) { clearInterval(_msgPollTimer); _msgPollTimer = null; }
+            _meQuitarGuard('mensajes');
         };
 
         const abrirInbox = () => {
@@ -12847,10 +12848,11 @@
             if (_cobrosAsigPollTimer) clearInterval(_cobrosAsigPollTimer);
             _primerPollCobros = true; // sesión nueva: primer poll no auto-abre modal
             cargarCobrosAsignados();
-            _cobrosAsigPollTimer = setInterval(() => { if (!document.hidden) cargarCobrosAsignados(); }, 15000);  // [fix lag] 30s→15s + pausa con pestaña oculta (el push avisa al instante igual)
+            _cobrosAsigPollTimer = setInterval(_meGuard('cobrosAsig', cargarCobrosAsignados), 15000);  // [perf tanda B] guarda en vuelo (ya pausaba oculta; ahora además tick al volver)  // [fix lag] 30s→15s + pausa con pestaña oculta (el push avisa al instante igual)
         };
         const detenerPollingCobros = () => {
             if (_cobrosAsigPollTimer) { clearInterval(_cobrosAsigPollTimer); _cobrosAsigPollTimer = null; }
+            _meQuitarGuard('cobrosAsig');
             cobrosAsignados.value = [];
             _primerPollCobros = true;
         };
@@ -13221,16 +13223,16 @@
         try { const _sfCache = JSON.parse(localStorage.getItem('mosexpress_server_flags') || 'null'); if (_sfCache && typeof _sfCache === 'object') _serverFlags = _sfCache; } catch(_) {}
         const _cargarFlags = async () => {
             try {
-                const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_flags`, {
+                const res = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/get_flags`, {
                     method:'POST',
                     headers:{ 'apikey':SUPABASE_ANON_KEY, 'Authorization':'Bearer '+SUPABASE_ANON_KEY, 'Content-Profile':'me', 'Content-Type':'application/json' },
                     body: '{}'
-                });
+                }, 8000);
                 if (res.ok) { const d = await res.json(); if (d && typeof d === 'object') { _serverFlags = d; try { lsSet('mosexpress_server_flags', JSON.stringify(d)); } catch(_) {} } }
             } catch(_) { /* fail-safe: conservar los últimos flags buenos */ }
         };
         _cargarFlags();                          // al arranque
-        setInterval(_cargarFlags, 120000);       // refresco cada 2min (propagación del flip/kill)
+        setInterval(_meGuard('flags', _cargarFlags), 120000);       // refresco cada 2min (propagación del flip/kill) · [perf tanda B] guarda + pausa oculta
         const _flagOn = (serverKey, localKey) => {
             try { return _serverFlags[serverKey] === '1' || localStorage.getItem(localKey) === '1'; }
             catch(_) { return _serverFlags[serverKey] === '1'; }
