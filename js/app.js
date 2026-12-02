@@ -12080,6 +12080,9 @@
             _yapeTimer = setInterval(_yapeRevisar, 30000);
         };
         const yapeDetener = () => { if (_yapeTimer) { clearInterval(_yapeTimer); _yapeTimer = null; } };
+        // [perf tanda B] arranca/para solo al abrir/cerrar la caja o la estación (sin esperar al poll de ventas, que se
+        // pausa con la pestaña oculta). Cierra el timer en vendedores y tras el cierre de caja.
+        watch([cajaAbierta, modoCajero], () => { try { yapeArrancar(); } catch (_) {} });
 
         const confirmarCredito = async () => {
             const _esTrab = credTipo.value === 'trabajador';
