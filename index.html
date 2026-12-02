@@ -7,7 +7,7 @@
   <script>
     // ── Banner de versión en consola + chequeo de actualización (igual que MOS) ──
     (function () {
-      var V = '2.8.363';   // ⚠ bumpear junto con sw.js + version.json (ESTE es el que compara el auto-update)
+      var V = '2.8.365';   // ⚠ bumpear junto con sw.js + version.json (ESTE es el que compara el auto-update)
       try { window.__ME_V = V; } catch (_) {}   // [658 · PURGANTE] versión ANTES de purgar (telemetría). NO es un bump extra.
       var s = 'font-size:14px;font-weight:900;padding:3px 10px;border-radius:6px;';
       console.log('%c ME (MosExpress) cargado · v' + V + ' ', 'background:#10b981;color:#000;' + s);
@@ -329,7 +329,7 @@
   <!-- [v2.7+] Sistema centralizado de seguridad (CDN MOS) -->
   <script src="https://levo19.github.io/MOS/assets/seguridad/seguridad-modal.js?v=3.8.231"></script>
   <!-- [1066] Telemetría de almacenamiento por equipo (CDN MOS, módulo común). -->
-  <script src="https://levo19.github.io/MOS/assets/storage/telemetria-storage.js?v=2.8.362"></script>
+  <script src="https://levo19.github.io/MOS/assets/storage/telemetria-storage.js?v=2.8.365"></script>
   <style>
     [v-cloak] { display: none; }
     @keyframes slideUp { 0% { transform: translateY(100%); opacity: 0; } 100% { transform: translateY(0); opacity: 1; } }
@@ -8764,7 +8764,7 @@ button:not(:disabled):not([aria-disabled="true"]):active,
 
   </div>
 
-  <script src="js/espejo-cola.js?v=2.8.363"></script>
-  <script src="js/app.js?v=2.8.363"></script>
+  <script src="js/espejo-cola.js?v=2.8.365"></script>
+  <script src="js/app.js?v=2.8.365"></script>
 </body>
 </html>
