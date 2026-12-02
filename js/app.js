@@ -1574,7 +1574,10 @@
                 if (!tk) return;
                 // Zona pedida (normalizada igual que el servidor). Se fija ANTES de la red: si la zona del equipo cambia
                 // mientras la respuesta viaja, se compara contra lo que se PIDIÓ, no contra la config nueva.
-                const _zsPedida = ME_ZONA_STOCK_POR_ZONA ? _zsN(config.value.zona) : '';
+                // Sin BASE donde mezclar (stockZonas vacío y STOCK_ZONAS del catálogo ausente o vacío) un parcial dejaría el
+                // cache solo con mi zona => se pide la tabla completa (p:{}), como siempre.
+                const _hayBase = () => !!((stockZonas.value && stockZonas.value.length) || (db.value && Array.isArray(db.value.STOCK_ZONAS) && db.value.STOCK_ZONAS.length));
+                const _zsPedida = (ME_ZONA_STOCK_POR_ZONA && _hayBase()) ? _zsN(config.value.zona) : '';
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/zona_stock`, {
                     method: 'POST',
                     headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + tk, 'Content-Profile': 'me', 'Content-Type': 'application/json' },
@@ -1589,6 +1592,10 @@
                     // Respuesta PARCIAL (SQL 1059): llegó SOLO la zona del eco. Nunca se usa como tabla completa.
                     // Eco distinto a lo pedido (no debería pasar) => se descarta; el próximo bump/poller la trae bien.
                     if (!_zsPedida || _eco !== _zsPedida) return;
+                    if (!_hayBase()) return;   // la base desapareció en vuelo: no se mezcla ni se persiste un parcial
+                    // Zona propia sin NINGUNA fila con stock: puede ser real, o una config de zona que no casa con
+                    // me.stock_zonas (p. ej. 'zona1' vs 'ZONA-01'). Se respeta (sin stock) y queda el rastro en consola.
+                    if (!d.stock.length) console.warn('[stock zona express] zona_stock devolvió 0 filas para la zona propia', _eco, '(config:', config.value.zona, ')');
                     // Se reemplazan SOLO las filas de esa zona (las que llegaron a 0 desaparecen) y se conservan las de
                     // las demás, en cada fuente por separado: stockZonas (guías/auditoría) y STOCK_ZONAS del catálogo
                     // (stockMapZ del POS). Si stockZonas aún no se cargó (POS puro), parte de STOCK_ZONAS del catálogo
