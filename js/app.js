@@ -10920,6 +10920,10 @@
                             }
                         });
                         if (!_espiaCli) return;
+                        // [perf tanda B] _espiaCliPostMOS TRAGA los errores y devuelve null → antes el backoff nunca
+                        // actuaba (el catch no se ejecutaba) y se seguía golpeando cada 700ms en caída. Ahora un
+                        // null / ok:false cuenta como error y dispara el backoff.
+                        if (!r || r.ok === false) throw new Error('espiaSync sin respuesta');
                         const d = r?.data;
                         if (!d) return;
 
@@ -10978,7 +10982,7 @@
                         if (e?.message) console.warn('[espia sync]', e.message);
                         if (_espiaCli) {
                             _espiaCli._consErrores++;
-                            _espiaCli._ticksAEsperar = Math.min(14, Math.pow(2, _espiaCli._consErrores) - 1);
+                            _espiaCli._ticksAEsperar = Math.min(40, Math.pow(2, _espiaCli._consErrores) - 1);   // [perf tanda B] tope 14→40 ticks (~28s)
                         }
                     } finally { if (_espiaCli) _espiaCli._pollSyncEnCurso = false; }
                 }, 700);
