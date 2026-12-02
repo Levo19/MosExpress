@@ -12848,7 +12848,7 @@
             if (_cobrosAsigPollTimer) clearInterval(_cobrosAsigPollTimer);
             _primerPollCobros = true; // sesión nueva: primer poll no auto-abre modal
             cargarCobrosAsignados();
-            _cobrosAsigPollTimer = setInterval(_meGuard('cobrosAsig', cargarCobrosAsignados), 15000);  // [perf tanda B] guarda en vuelo (ya pausaba oculta; ahora además tick al volver)  // [fix lag] 30s→15s + pausa con pestaña oculta (el push avisa al instante igual)
+            _cobrosAsigPollTimer = setInterval(_meGuard('cobrosAsig', cargarCobrosAsignados, { max: 45000 }), 15000);  // [perf tanda B] guarda en vuelo (ya pausaba oculta; ahora además tick al volver)  // [fix lag] 30s→15s + pausa con pestaña oculta (el push avisa al instante igual)
         };
         const detenerPollingCobros = () => {
             if (_cobrosAsigPollTimer) { clearInterval(_cobrosAsigPollTimer); _cobrosAsigPollTimer = null; }
