@@ -7408,9 +7408,12 @@
         // [2.8.271 · anti-cuelgue] TODA RPC de extensión va con timeout duro. Antes era `fetch` pelado:
         // una petición que nunca resolvía (red móvil que se cae a mitad del handshake) dejaba el `await`
         // colgado para siempre y con él la pantalla del 2º equipo en "cargando eterno".
-        const _extRpc = async (fn, body) => {
+        // Solo estas 4 son sondeo (respetan la caché negativa de mint-me); el resto (pedir, canjear, rechazar,
+        // cerrar_cascada, qr_emitir, ...) pide token fresco. `esPoll` (3er arg) puede forzarlo explícitamente.
+        const _EXT_POLL_FN = { extension_pendientes: 1, extension_estado: 1, extension_mi_estado: 1, extension_debe_cerrar: 1 };
+        const _extRpc = async (fn, body, esPoll) => {
             try {
-                const token = await _mintTokenSB({ poll: true });
+                const token = await _mintTokenSB((esPoll === true || (esPoll === undefined && _EXT_POLL_FN[fn])) ? { poll: true } : undefined);
                 if (!token) return null;   // sin token → NO GAS, degradar en silencio
                 const r = await _meFetchTimeout(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
                     method: 'POST',
@@ -13586,7 +13589,7 @@
         // [perf tanda B] Caché negativa + dedupe de mint-me: en caída, cada poller llamaba mint-me por su cuenta
         // (cada uno con timeout 6s). Ahora: una sola llamada en vuelo compartida, y tras un fallo se rechaza al
         // instante (mismo throw que hoy → los callers no cambian) durante 15s → 30s → 60s (tope). Éxito = reset.
-        let _mintFail = { hasta: 0, n: 0, msg: '' }, _mintInflight = null;
+        let _mintFail = { hasta: 0, n: 0, msg: '' }, _mintInflight = null, _mintInflightDesde = 0;
         // La ventana negativa SOLO la respetan los pollers (opt.poll). Las rutas de venta, cobro, CPE, dinero y
         // sincronizarDatos llaman sin opción (= fresco): nunca esperan la ventana; comparten la llamada en vuelo.
         // opt.fresco === true fuerza ignorar la ventana incluso con poll.
@@ -13595,19 +13598,25 @@
             const now = Math.floor(Date.now()/1000);
             if (_sbTok.token && (_sbTok.exp - now) > 30) return _sbTok.token;
             if (opt && opt.poll === true && !opt.fresco && Date.now() < _mintFail.hasta) throw new Error(_mintFail.msg || 'mint-me: en espera tras fallo');
-            if (_mintInflight) return _mintInflight;
-            _mintInflight = (async () => {
+            // un mint abierto >8s se ignora (res.json() sin timeout podía colgarlo y el dinero comparte esta promesa)
+            if (_mintInflight && (Date.now() - _mintInflightDesde) < 8000) return _mintInflight;
+            const _miMint = _mintInflight = (async () => {
                 try {
-                    const t = await _mintTokenSBReal();
+                    let _tid;
+                    const t = await Promise.race([
+                        _mintTokenSBReal(),
+                        new Promise((_, rej) => { _tid = setTimeout(() => rej(new Error('mint-me: timeout 8s')), 8000); })
+                    ]).finally(() => clearTimeout(_tid));
                     _mintReset();
                     return t;
                 } catch (e) {
                     const n = Math.min(_mintFail.n + 1, 3);
                     _mintFail = { hasta: Date.now() + [0, 5000, 10000, 20000][n], n, msg: (e && e.message) || 'mint-me' };
                     throw e;
-                } finally { _mintInflight = null; }
+                } finally { if (_mintInflight === _miMint) _mintInflight = null; }
             })();
-            return _mintInflight;
+            _mintInflightDesde = Date.now();
+            return _miMint;
         };
 
         // [CERO-GAS push] Envía un push a una AUDIENCIA vía Edge `push` (resuelve tokens de mos.push_tokens
