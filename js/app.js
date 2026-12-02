@@ -12102,8 +12102,10 @@
         //  - onerror (incluye 'interrupted'/'canceled' cuando otro módulo hace speechSynthesis.cancel()) -> false.
         //  - onend antes de un mínimo proporcional al largo de la frase (25 ms por letra, mínimo 400 ms) -> false:
         //    hay navegadores que, ante un cancel externo, disparan onend en vez de onerror.
-        //  - tope 15 s: true SOLO si la voz arrancó (onstart, o speechSynthesis.speaking visto por el vigía para
-        //    los equipos que no disparan onstart) y faltó onend; si nunca arrancó -> false.
+        //  - tope 15 s: true SOLO si la voz arrancó y faltó onend; si nunca arrancó -> false. "Arrancó" = onstart.
+        //    El vigía (speechSynthesis.speaking) solo vale en navegadores que NUNCA dispararon onstart: si alguna vez
+        //    lo dispararon, se exige onstart (speaking puede ser otra voz de la app y daría un falso arranque).
+        let _yapeOnstartVisto = false;
         const _yapeHablarEsperar = (frase) => new Promise((resolve) => {
             let listo = false, tope = null, vigia = null, arranco = false, tIni = 0;
             const tSpeak = Date.now();
@@ -12118,11 +12120,13 @@
             try {
                 if (!('speechSynthesis' in window) || (voiceEnabled && voiceEnabled.value === false)) { fin(false); return; }
                 const u = _yapeUtter(frase);
-                u.onstart = marcarArranque;
+                u.onstart = () => { _yapeOnstartVisto = true; marcarArranque(); };
                 u.onend = () => fin((Date.now() - (tIni || tSpeak)) >= minMs);
                 u.onerror = () => fin(false);
                 window.speechSynthesis.speak(u);
-                vigia = setInterval(() => { try { if (window.speechSynthesis.speaking) marcarArranque(); } catch (_) {} }, 250);
+                if (!listo) vigia = setInterval(() => {
+                    try { if (!_yapeOnstartVisto && window.speechSynthesis.speaking) marcarArranque(); } catch (_) {}
+                }, 250);
             } catch (_) { fin(false); }
         });
         const _yapeYaCantados = new Map();   // id -> ms: cantado acá; si vuelve (ok perdido) no se repite, solo se confirma
