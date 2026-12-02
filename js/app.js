@@ -13492,7 +13492,7 @@
         // [CERO-GAS auth] Acuña el JWT de dispositivo ME por la Edge `mint-me` (Supabase, claim app='mosExpress',
         // valida deviceId contra mos.dispositivos server-side). GAS MINT_TOKEN queda solo como kill-switch ante
         // fallo/timeout de la Edge. Cachea hasta ~30s antes de exp. Un solo helper → ~17 call-sites heredan el cambio.
-        const _mintTokenSB = async () => {
+        const _mintTokenSBReal = async () => {
             const now = Math.floor(Date.now()/1000);
             if (_sbTok.token && (_sbTok.exp - now) > 30) return _sbTok.token;
             // [CERO-GAS / CERO-FALLBACK] Solo Edge mint-me (Supabase). Sin fallback GAS MINT_TOKEN: si el Edge
@@ -13508,6 +13508,29 @@
                 return d.token;
             }
             throw new Error('mint-me: ' + ((d && d.error) || 'sin token'));
+        };
+
+        // [perf tanda B] Caché negativa + dedupe de mint-me: en caída, cada poller llamaba mint-me por su cuenta
+        // (cada uno con timeout 6s). Ahora: una sola llamada en vuelo compartida, y tras un fallo se rechaza al
+        // instante (mismo throw que hoy → los callers no cambian) durante 15s → 30s → 60s (tope). Éxito = reset.
+        let _mintFail = { hasta: 0, n: 0, msg: '' }, _mintInflight = null;
+        const _mintTokenSB = async () => {
+            const now = Math.floor(Date.now()/1000);
+            if (_sbTok.token && (_sbTok.exp - now) > 30) return _sbTok.token;
+            if (Date.now() < _mintFail.hasta) throw new Error(_mintFail.msg || 'mint-me: en espera tras fallo');
+            if (_mintInflight) return _mintInflight;
+            _mintInflight = (async () => {
+                try {
+                    const t = await _mintTokenSBReal();
+                    _mintFail = { hasta: 0, n: 0, msg: '' };
+                    return t;
+                } catch (e) {
+                    const n = Math.min(_mintFail.n + 1, 3);
+                    _mintFail = { hasta: Date.now() + [0, 15000, 30000, 60000][n], n, msg: (e && e.message) || 'mint-me' };
+                    throw e;
+                } finally { _mintInflight = null; }
+            })();
+            return _mintInflight;
         };
 
         // [CERO-GAS push] Envía un push a una AUDIENCIA vía Edge `push` (resuelve tokens de mos.push_tokens
