@@ -422,7 +422,7 @@
               fusionar: (k, cur, esp) => {
                 try {
                   const _clave = (k === 'pending_sales') ? (i => i && i.id)
-                    : (k === 'mosexpress_mut_dinero_pend') ? (i => i && i.payload ? [i.ts, i.ventaLocalId, i.payload.tipoEvento, i.payload.idVenta].join('|') : null)
+                    : (k === 'mosexpress_mut_dinero_pend') ? (i => i && i.payload ? [i.ts, i.ventaLocalId, i.payload.tipoEvento, (i.payload.idVenta || i.payload.ventaId)].join('|') : null)
                     : (k === 'mosexpress_ventas_fantasma') ? (i => i && i.id !== undefined ? i.id + '|' + i.ts : null)
                     : null;
                   if (!_clave) return null;
@@ -431,7 +431,7 @@
                   const ya = new Set(a.map(_clave).filter(x => x !== null && x !== undefined));
                   const faltan = b.filter(i => { const c = _clave(i); return c !== null && c !== undefined && !ya.has(c); });
                   if (!faltan.length) return null;
-                  return JSON.stringify(faltan.concat(a));
+                  return JSON.stringify(k === 'mosexpress_ventas_fantasma' ? a.concat(faltan) : faltan.concat(a));   // fantasma = más nuevo primero: los restaurados (más viejos) al final, que el slice(0,50) recorte esos
                 } catch(_) { return null; }
               },
               quitar: (k) => lsRemove(k),
@@ -599,7 +599,7 @@
         // [v2.7.4] Ventas FANTASMA (rechazadas por backend, ticket pudo imprimirse)
         const ventasFantasma = ref([]);
         const mostrarPanelFantasmas = ref(false);
-        try { ventasFantasma.value = JSON.parse(localStorage.getItem('mosexpress_ventas_fantasma') || '[]'); } catch(_){}
+        try { ventasFantasma.value = JSON.parse(_lsLeerCola('mosexpress_ventas_fantasma') || '[]'); } catch(_){}
         const limpiarVentasFantasma = () => {
             ventasFantasma.value = [];
             try { lsSet('mosexpress_ventas_fantasma', '[]'); } catch(_){}
@@ -666,7 +666,7 @@
             });
         } catch(_){}
         const _refrescarVentasFantasma = () => {
-            try { ventasFantasma.value = JSON.parse(localStorage.getItem('mosexpress_ventas_fantasma') || '[]'); } catch(_){}
+            try { ventasFantasma.value = JSON.parse(_lsLeerCola('mosexpress_ventas_fantasma') || '[]'); } catch(_){}
         };
         // Sonidos y voz: SIEMPRE activos por política — el cajero no puede desactivarlos.
         // (Antes eran toggles editables; ahora forzados a true para garantizar feedback
