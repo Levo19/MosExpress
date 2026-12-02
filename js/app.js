@@ -42,7 +42,9 @@
             'ext_horario_hasta', 'mosexpress_ventas_hoy', '_mos_syncing', 'mosexpress_carrito_locked',
             'mosexpress_no_recovery', 'mosexpress_boot_es_login', 'seg_fuera_cache_mosExpress',
             'me_desbloqueo_hasta', 'mosexpress_ultimos_users', 'me_academy_v1',
-            'mosexpress_device_auth_date_lima', 'mosexpress_device_verify_version', 'mos_device_auth_directo'
+            'mosexpress_device_auth_date_lima', 'mosexpress_device_verify_version', 'mos_device_auth_directo',
+            // [ronda4 B1] marcas de la telemetría de almacenamiento (1 envío/día): si se borran, se reenvía y se pierde el persist
+            'mosexpress_stele_dia', 'mosexpress_stele_persist'
           ]);
           const _PROT_PFX = ['mosexpress_audit_registros_', 'mosexpress_guias_', 'mosexpress_guia_draft_', 'mos_membrete_cola_', 'mos_jefa_aplicada_'];
           const _esProtegida = (k) => _PROTEGIDAS.has(k) || _PROT_PFX.some(p => String(k).lastIndexOf(p, 0) === 0);
@@ -414,6 +416,24 @@
               idb: { get: (k) => _idbCat.get(k), put: (k, v) => _idbCat.set(k, v) },
               log: (...a) => { try { console.warn(...a); } catch(_) {} },
               escribir: (k, v) => lsSet(k, v),
+              // [ronda4 M1] Si la app escribió una cola (lsSet/_mutQueueSave) mientras hidratar leía IDB y localStorage estaba
+              // perdido: gana el ítem de la cola viva y del espejo solo se suman los que faltan por clave única. Un ítem ya
+              // sincronizado (ausente de la cola viva) NO vuelve: el módulo solo fusiona si la clave estaba perdida al arrancar.
+              fusionar: (k, cur, esp) => {
+                try {
+                  const _clave = (k === 'pending_sales') ? (i => i && i.id)
+                    : (k === 'mosexpress_mut_dinero_pend') ? (i => i && i.payload ? [i.ts, i.ventaLocalId, i.payload.tipoEvento, i.payload.idVenta].join('|') : null)
+                    : (k === 'mosexpress_ventas_fantasma') ? (i => i && i.id !== undefined ? i.id + '|' + i.ts : null)
+                    : null;
+                  if (!_clave) return null;
+                  const a = JSON.parse(cur || '[]'), b = JSON.parse(esp || '[]');
+                  if (!Array.isArray(a) || !Array.isArray(b)) return null;
+                  const ya = new Set(a.map(_clave).filter(x => x !== null && x !== undefined));
+                  const faltan = b.filter(i => { const c = _clave(i); return c !== null && c !== undefined && !ya.has(c); });
+                  if (!faltan.length) return null;
+                  return JSON.stringify(faltan.concat(a));
+                } catch(_) { return null; }
+              },
               quitar: (k) => lsRemove(k),
               alRestaurar: (lista) => {
                 try {
@@ -4686,7 +4706,7 @@
                                // sincronizar = dinero en efectivo sin registro en servidor → persistir al panel de
                                // fantasmas (no solo el chip) para que el admin la vea y la re-registre en una caja abierta.
                                try {
-                                   const _fant = JSON.parse(lsGet('mosexpress_ventas_fantasma') || '[]');
+                                   const _fant = JSON.parse(_lsLeerCola('mosexpress_ventas_fantasma') || '[]');
                                    _fant.unshift({ id: venta.id, ts: Date.now(),
                                        vendedor: venta.raw_data?.header?.vendedor || venta.raw_data?.auth?.vendedor || config.value.vendedor,
                                        zona: config.value.zona,
@@ -4779,7 +4799,7 @@
                                // [fix #B] Persistir al PANEL de fantasmas (no solo el chip) — dinero cobrado sin
                                // registro que el admin debe re-registrar. Espeja las otras dos ramas.
                                try {
-                                   const _fant = JSON.parse(lsGet('mosexpress_ventas_fantasma') || '[]');
+                                   const _fant = JSON.parse(_lsLeerCola('mosexpress_ventas_fantasma') || '[]');
                                    _fant.unshift({ id: venta.id, ts: Date.now(),
                                        vendedor: venta.raw_data?.header?.vendedor || venta.raw_data?.auth?.vendedor || config.value.vendedor,
                                        zona: config.value.zona, total: parseFloat(venta.raw_data?.header?.total) || 0,
@@ -4865,7 +4885,7 @@
                            if (hFg > -1) ventasHoy.value[hFg].syncStatus = 'fantasma';
                            lsSet('mosexpress_ventas_hoy', JSON.stringify(ventasHoy.value));
                            try {
-                               const _fg = JSON.parse(lsGet('mosexpress_ventas_fantasma') || '[]');
+                               const _fg = JSON.parse(_lsLeerCola('mosexpress_ventas_fantasma') || '[]');
                                _fg.unshift({ id: venta.id, ts: Date.now(),
                                    vendedor: venta.raw_data?.header?.vendedor || venta.raw_data?.auth?.vendedor || config.value.vendedor,
                                    zona: config.value.zona,
@@ -16733,7 +16753,7 @@
                        lsSet('pending_sales', JSON.stringify(pendingSales.value));
                        // Persistir lista de fantasmas para revisión local
                        try {
-                           const fantasmas = JSON.parse(lsGet('mosexpress_ventas_fantasma') || '[]');
+                           const fantasmas = JSON.parse(_lsLeerCola('mosexpress_ventas_fantasma') || '[]');
                            fantasmas.unshift({
                                id: localId, ts: Date.now(),
                                vendedor: config.value.vendedor,
