@@ -12094,26 +12094,44 @@
         };
 
         // [1064] Anuncio en DOS FASES. El servidor entrega el Yape SIN marcarlo anunciado (ack_mode); recién
-        // cuando la voz terminó (onend, tope 15 s: hay Android que nunca dispara onend) se confirma con
+        // cuando la voz terminó (onend; tope 15 s solo si arrancó: hay Android que nunca dispara onend) se confirma con
         // yape_anuncio_ok. Si la respuesta se pierde, la pestaña muere o la voz falla (onerror), el servidor lo
         // vuelve a entregar a los 45 s a la caja que consulte (máximo 3 entregas). Si el servidor no responde
         // data.ack (SQL 1064 sin aplicar o revertido), se usa el camino de siempre.
-        // Resuelve true = se dijo (o venció el tope), false = no se pudo decir (no se confirma).
+        // Resuelve true = se dijo, false = no se pudo decir (no se confirma; el servidor lo re-entrega).
+        //  - onerror (incluye 'interrupted'/'canceled' cuando otro módulo hace speechSynthesis.cancel()) -> false.
+        //  - onend antes de un mínimo proporcional al largo de la frase (25 ms por letra, mínimo 400 ms) -> false:
+        //    hay navegadores que, ante un cancel externo, disparan onend en vez de onerror.
+        //  - tope 15 s: true SOLO si la voz arrancó (onstart, o speechSynthesis.speaking visto por el vigía para
+        //    los equipos que no disparan onstart) y faltó onend; si nunca arrancó -> false.
         const _yapeHablarEsperar = (frase) => new Promise((resolve) => {
-            let listo = false, tope = null;
-            const fin = (dicho) => { if (listo) return; listo = true; if (tope) clearTimeout(tope); resolve(dicho); };
+            let listo = false, tope = null, vigia = null, arranco = false, tIni = 0;
+            const tSpeak = Date.now();
+            const minMs = Math.max(400, String(frase || '').length * 25);
+            const fin = (dicho) => {
+                if (listo) return; listo = true;
+                if (tope) clearTimeout(tope); if (vigia) clearInterval(vigia);
+                resolve(dicho);
+            };
+            const marcarArranque = () => { if (!arranco) { arranco = true; tIni = Date.now(); } };
+            tope = setTimeout(() => fin(arranco), 15000);
             try {
                 if (!('speechSynthesis' in window) || (voiceEnabled && voiceEnabled.value === false)) { fin(false); return; }
                 const u = _yapeUtter(frase);
-                u.onend = () => fin(true);
+                u.onstart = marcarArranque;
+                u.onend = () => fin((Date.now() - (tIni || tSpeak)) >= minMs);
                 u.onerror = () => fin(false);
-                tope = setTimeout(() => fin(true), 15000);
                 window.speechSynthesis.speak(u);
+                vigia = setInterval(() => { try { if (window.speechSynthesis.speaking) marcarArranque(); } catch (_) {} }, 250);
             } catch (_) { fin(false); }
         });
         const _yapeYaCantados = new Map();   // id -> ms: cantado acá; si vuelve (ok perdido) no se repite, solo se confirma
         const _yapeEnCurso = new Set();      // ids en la cola de voz de este equipo
+        const _yapeMostrados = new Map();    // id -> ms: moneda/toast/burbuja ya mostrados (no repetir en 2 min)
         let _yapeCola = Promise.resolve();
+        // [1064 QA] mientras la cola local tenga Yapes no se consulta (el servidor los re-entregaría a los 45 s y
+        // gastaría una entrega): la consulta pedida por el poll o el realtime se hace al vaciarse la cola.
+        let _yapeRevisarLuego = false;
         const _yapeOk = async (ids) => {
             // 1 intento + 2 reintentos. Si los 3 fallan, el servidor lo re-entrega a los 45 s y _yapeYaCantados
             // evita que este mismo equipo lo vuelva a cantar.
@@ -12138,6 +12156,7 @@
         const _yapeProcesarAck = (arr) => {
             const ahora = Date.now();
             for (const [k, t] of _yapeYaCantados) { if (ahora - t > 3600000) _yapeYaCantados.delete(k); }
+            for (const [k, t] of _yapeMostrados) { if (ahora - t > 120000) _yapeMostrados.delete(k); }
             arr.forEach((y) => {
                 const id = String(y && y.id);
                 if (!y || !id || _yapeEnCurso.has(id)) return;
@@ -12147,14 +12166,22 @@
                 // de la segunda podía cortar a la primera)
                 _yapeCola = _yapeCola.then(async () => {
                     try {
-                        try { sonidos.coin && sonidos.coin(); } catch (_) {}
                         const frase = _yapeFrase(y);
-                        agregarToast('💜 Yape recibido', frase, 'success');
-                        yapeUltimos.value = [{ ...y, t: Date.now() }, ...yapeUltimos.value].slice(0, 6);
+                        const visto = _yapeMostrados.get(id);
+                        if (!visto || Date.now() - visto > 120000) {
+                            _yapeMostrados.set(id, Date.now());
+                            try { sonidos.coin && sonidos.coin(); } catch (_) {}
+                            agregarToast('💜 Yape recibido', frase, 'success');
+                            yapeUltimos.value = [{ ...y, t: Date.now() }, ...yapeUltimos.value].slice(0, 6);
+                        }
                         const dicho = await _yapeHablarEsperar(frase);
                         if (dicho) { _yapeYaCantados.set(id, Date.now()); _yapeOk([y.id]).catch(() => {}); }
                     } finally { _yapeEnCurso.delete(id); }
                     await new Promise(r => setTimeout(r, 400));
+                    if (_yapeEnCurso.size === 0 && _yapeRevisarLuego) {
+                        _yapeRevisarLuego = false;
+                        setTimeout(() => { try { _yapeRevisar(); } catch (_) {} }, 0);
+                    }
                 }).catch(() => {});
             });
         };
@@ -12184,6 +12211,7 @@
         const _yapeRevisar = async () => {
             if (offlineMode.value || !config.value.zona) return;
             if (!_yapeDebeEscuchar()) { try { yapeDetener(); } catch (_) {} return; }
+            if (_yapeEnCurso.size > 0) { _yapeRevisarLuego = true; return; }
             if (_yapeBusy && (Date.now() - _yapeBusyDesde) < 15000) return;
             _yapeBusy = true; _yapeBusyDesde = Date.now();
             try {
