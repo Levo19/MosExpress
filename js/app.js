@@ -7150,12 +7150,8 @@
             if (_wizPresenciaTimer) clearInterval(_wizPresenciaTimer);
             if (!offlineMode.value && API_URL !== 'ENLACE_DE_TU_SCRIPT_GAS_AQUI') {
                 // [perf tanda B] 2s→7s + guarda en vuelo + pausa con pestaña oculta (al volver: tick inmediato).
-                // Safety: si el login ya se completó (y no es modo 2º equipo) el timer se apaga solo.
-                const _run = _meGuard('wizPresencia', () => {
-                    if (config.value.completado && !extModo.value) { _wizDetenerPollingPresencia(); return; }
-                    return _wizCargarPresencia();
-                });
-                _wizPresenciaTimer = setInterval(_run, 7000);
+                // (El login ya lo detiene vía detenerPollingWizard.)
+                _wizPresenciaTimer = setInterval(_meGuard('wizPresencia', _wizCargarPresencia), 7000);
             }
         };
         const _wizDetenerPollingPresencia = () => {
